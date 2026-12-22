@@ -387,7 +387,13 @@ fn wait_process(pid: u32, ms: u32) -> bool {
     }
 }
 
-pub fn startup_args() -> bool {
+pub fn tell(text: &str) {
+    unsafe {
+        MessageBoxW(None, &HSTRING::from(text), w!(""), MB_ICONINFORMATION);
+    }
+}
+
+pub fn startup_args(home: &str) -> bool {
     let mut args = env::args_os().skip(1);
     let Some(mode) = args.next() else { return true };
     if mode != "--guard" && mode != "--after" {
@@ -405,7 +411,9 @@ pub fn startup_args() -> bool {
     }
     if let Some(dir) = args.next() {
         let journal = Path::new(&dir).join("duck.json");
+        // 已经又开了一份的话，它启动时还原过了，现在的记录是它的
         if wait_process(pid, INFINITE)
+            && !crate::pipe::running(home)
             && journal.is_file()
             && env::var_os("FANPAI_CORE_TEST").is_none()
         {

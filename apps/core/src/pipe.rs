@@ -100,35 +100,86 @@ fn create(name: &str, security: &Security, first: bool) -> Result<Handle> {
     })
 }
 
-pub fn start(tx: Bus, test: Option<&str>, show: bool) -> Result<Option<(Handle, String)>> {
+/// 锁和管道的名字。开源版和正式版各用各的，装在一起不会抢
+fn names(home: &str, test: Option<&str>) -> Result<(HSTRING, String)> {
     let mut session = 0;
     unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session)? }
-    let suffix = test.map_or(String::new(), |t| format!("-test-{t}"));
-    let name = format!("{}-{session}{suffix}", model::PIPE_NAME);
+    let tail = match test {
+        Some(id) => format!("{session}-test-{id}"),
+        None => format!("{session}-{}", home.split('\\').next().unwrap_or_default()),
+    };
+    Ok((
+        format!("Local\\fanpai-core-{tail}").into(),
+        format!("{}-{tail}", model::PIPE_NAME),
+    ))
+}
+fn say(name: &str, line: &str) -> bool {
+    let until = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < until {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(name)
+        {
+            return f.write_all(line.as_bytes()).is_ok();
+        }
+        thread::sleep(Duration::from_millis(20))
+    }
+    false
+}
+/// 软件是不是开着。用管理员身份开的那一份碰不得，也算开着
+pub fn running(home: &str) -> bool {
+    names(home, std::env::var("FANPAI_CORE_TEST").ok().as_deref()).is_ok_and(|(lock, _)| unsafe {
+        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &lock) {
+            Ok(h) => Handle::new(h).is_ok(),
+            Err(e) => e.code() == ERROR_ACCESS_DENIED.to_hresult(),
+        }
+    })
+}
+/// 安装和卸载前让开着的那一份退干净。回 false 是没退成
+pub fn stop(home: &str) -> bool {
+    if !running(home) {
+        return true;
+    }
+    if !names(home, std::env::var("FANPAI_CORE_TEST").ok().as_deref())
+        .is_ok_and(|(_, pipe)| say(&pipe, "{\"cmd\":\"quit\"}\n"))
+    {
+        return false;
+    }
+    let until = Instant::now() + Duration::from_secs(8);
+    while running(home) {
+        if Instant::now() > until {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(50))
+    }
+    // 看守和界面跟着核心退，给它们一点时间放开文件
+    thread::sleep(Duration::from_millis(500));
+    true
+}
+
+pub fn start(
+    tx: Bus,
+    home: &str,
+    test: Option<&str>,
+    show: bool,
+) -> Result<Option<(Handle, String)>> {
+    let (lock, name) = names(home, test)?;
     let security = Security::current()?;
-    let lock = unsafe {
-        CreateMutexW(
-            Some(&security.0),
-            false,
-            &HSTRING::from(format!("Local\\fanpai-core-{session}{suffix}")),
-        )?
+    let lock = match unsafe { CreateMutexW(Some(&security.0), false, &lock) } {
+        Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => {
+            if show && test.is_none() {
+                crate::win::tell("软件正用管理员身份开着。点屏幕右下角的小图标打开它。")
+            }
+            return Ok(None);
+        }
+        lock => lock?,
     };
     let exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
     let lock = Handle::new(lock)?;
     if exists {
         if show {
-            let until = Instant::now() + Duration::from_secs(1);
-            while Instant::now() < until {
-                if let Ok(mut f) = std::fs::OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .open(&name)
-                {
-                    let _ = f.write_all(b"{\"cmd\":\"show\"}\n");
-                    break;
-                }
-                thread::sleep(Duration::from_millis(20))
-            }
+            say(&name, "{\"cmd\":\"show\"}\n");
         }
         return Ok(None);
     }

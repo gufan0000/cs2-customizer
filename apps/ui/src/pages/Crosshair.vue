@@ -23,12 +23,12 @@ const is = (v: P) => Object.entries(v).every(([k, a]) => s.crosshair[k as keyof 
 const use = (v: P) => edit(() => Object.assign(s.crosshair, v, { on: true }));
 async function paste() {
   const t = (await navigator.clipboard.readText().catch(() => '')).trim();
-  try { const c = await call<Crosshair>({ cmd: 'readCrosshair', code: t }); edit(() => Object.assign(s.crosshair, c, { on: true }), '换成分享码里的准心了'); } catch (e) { toast(typeof e === 'string' ? e : '剪贴板里不是准心分享码。先在游戏或网页上复制，再点这里'); }
+  try { await flush(); const c = await call<Crosshair>({ cmd: 'readCrosshair', code: t }); edit(() => Object.assign(s.crosshair, c, { on: true }), '换成分享码里的准心了'); } catch (e) { toast(typeof e === 'string' ? e : '剪贴板里不是准心分享码。先在游戏或网页上复制，再点这里'); }
 }
 async function share() {
   try { await navigator.clipboard.writeText(await call<string>({ cmd: 'shareCrosshair' })); toast('分享码已复制，可以发给朋友'); } catch (e) { toast(typeof e === 'string' ? e : '没复制成，再点一次'); }
 }
-async function load() { const [path] = await choose(); if (path) try { const c = await call<Crosshair>({ cmd: 'importCrosshair', path }); edit(() => Object.assign(s.crosshair, c, { on: true }), '换成文件里的准心了'); } catch (e) { toast(typeof e === 'string' ? e : '这个文件不是准心'); } }
+async function load() { const [path] = await choose(); if (path) try { await flush(); const c = await call<Crosshair>({ cmd: 'importCrosshair', path }); edit(() => Object.assign(s.crosshair, c, { on: true }), '换成文件里的准心了'); } catch (e) { toast(typeof e === 'string' ? e : '这个文件不是准心'); } }
 async function save() { await flush(); const path = await chooseSave('我的准心.xchr'); if (path) try { await call({ cmd: 'exportCrosshair', path }); toast('存好了，自己画的准心也在里面'); } catch (e) { toast(typeof e === 'string' ? e : '没存成'); } }
 </script>
 <template>

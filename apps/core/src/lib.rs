@@ -752,6 +752,10 @@ impl Core {
                                 if !got.artist.is_empty() {
                                     (song.title, song.artist) = (got.title, got.artist)
                                 }
+                                // 分段的 m4a 里没写总长
+                                if song.seconds == 0 {
+                                    song.seconds = got.seconds
+                                }
                                 json!({"ok":song})
                             }
                             None => json!({"err":words::fetch(songs::Why::NotAudio)}),
@@ -1220,7 +1224,9 @@ fn start(parts: Parts) -> Result<(), Box<dyn std::error::Error>> {
     storage::panic_log(dir.clone());
     let show = !env::args_os().any(|a| a == "--background");
     let (bus, rx) = mpsc::sync_channel(128);
-    let Some((_instance, pipe)) = pipe::start(bus.clone(), test_id.as_deref(), show)? else {
+    let Some((_instance, pipe)) =
+        pipe::start(bus.clone(), parts.brand.home, test_id.as_deref(), show)?
+    else {
         return Ok(());
     };
     let old = if test {
@@ -1380,7 +1386,10 @@ pub struct Parts {
     pub update: Option<[&'static str; 2]>,
 }
 pub fn run(parts: Parts) {
-    if !win::startup_args() {
+    if env::args_os().nth(1).is_some_and(|a| a == "--quit") {
+        std::process::exit(!pipe::stop(parts.brand.home) as i32)
+    }
+    if !win::startup_args(parts.brand.home) {
         return;
     }
     if let Err(e) = start(parts) {

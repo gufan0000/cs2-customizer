@@ -13,6 +13,7 @@ import { play } from '../sound';
 import { edit, flush, go, s, status, toast, ui } from '../store';
 import KeyPick from '../parts/KeyPick.vue';
 import More from '../parts/More.vue';
+import { box } from '../take';
 import Row from '../parts/Row.vue';
 import Seg from '../parts/Seg.vue';
 import Slide from '../parts/Slide.vue';
@@ -29,6 +30,7 @@ const uses = computed(() => keyUses());
 const load = async () => { snaps.value = await call<Snapshot[]>({ cmd: 'snapshots' }).catch(() => []); };
 const loadLogs = async () => { logs.value = await call<LogLine[]>({ cmd: 'recent' }).catch(() => []); };
 onMounted(() => { void load(); void loadLogs(); });
+watch(() => box.kits, load);
 watch(() => ui.setTab, t => { sure.value = ''; if (t === 'backup') void load(); if (t === 'check') void loadLogs(); });
 const when = (n: number) => new Date(n * 1000).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const clock = (n: number) => new Date(n).toLocaleTimeString('zh-CN', { hour12: false });
@@ -50,7 +52,7 @@ async function repair() { try { await call({ cmd: 'repairGame' }); toast('重新
 const MAPS = [['de_mirage', 'Mirage'], ['de_dust2', 'Dust II'], ['de_inferno', 'Inferno'], ['de_nuke', 'Nuke'], ['de_ancient', 'Ancient'], ['de_anubis', 'Anubis'], ['de_overpass', 'Overpass'], ['de_train', 'Train'], ['de_vertigo', 'Vertigo']];
 const maps = computed(() => [...MAPS, ...Object.keys(s.mapKits.maps).filter(m => !MAPS.some(x => x[0] === m)).map(m => [m, m])]);
 const other = ref('');
-function addMap() { const m = other.value.trim().toLowerCase(); if (/^\w+$/.test(m) && mine.value.length) { setMap(m, mine.value[0].id); other.value = ''; } else toast('地图名是英文的，比如 de_cache，在控制台里能看到'); }
+function addMap() { const m = other.value.trim().toLowerCase(); if (maps.value.some(x => x[0] === m)) { other.value = ''; toast('这张地图上面已经有了'); } else if (/^\w+$/.test(m) && mine.value.length) { setMap(m, mine.value[0].id); other.value = ''; } else toast('地图名是英文的，比如 de_cache，在控制台里能看到'); }
 const mine = computed(() => snaps.value.filter(x => !x.auto));
 const setMap = (m: string, id: string) => { if (id) s.mapKits.maps[m] = id; else delete s.mapKits.maps[m]; };
 </script>

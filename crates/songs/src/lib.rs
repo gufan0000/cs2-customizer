@@ -208,6 +208,15 @@ fn download(
     };
     check(stop)?;
     fs::create_dir_all(dir)?;
+    // 上次下到一半就退出了软件，留下的半截文件没有用
+    for f in fs::read_dir(dir)?.flatten() {
+        let name = f.file_name();
+        let name = name.to_string_lossy();
+        let mine = format!(".song-{}-", std::process::id());
+        if name.starts_with(".song-") && name.ends_with(".part") && !name.starts_with(&mine) {
+            let _ = fs::remove_file(f.path());
+        }
+    }
     let mut last = 0;
     on(0);
     let mut got = Err(Gone);

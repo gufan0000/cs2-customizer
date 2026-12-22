@@ -77,7 +77,7 @@ addEventListener('keydown', e => {
     <main id="main" ref="main"><component :is="page" :key="ui.page" v-bind="isFn && page === Styles ? { fn: ui.page } : {}" /></main>
     <div v-if="box.over && ui.page !== 'lib'" id="dropping"><b>{{ ui.page === 'music' || ui.page === 'board' ? '松手就加进来' : '松手就装' }}</b></div>
     <div id="quit">点一下任意位置，回到设置</div>
-    <div id="toast" role="status" :class="{ on: msg.on }">{{ msg.text }}<button v-if="msg.button" :tabindex="msg.on ? 0 : -1" @click="msg.on = false; msg.act()">{{ msg.button }}</button></div>
+    <div id="toast" role="status" :class="{ on: msg.on, up: ui.page === 'home' }">{{ msg.text }}<button v-if="msg.button" :tabindex="msg.on ? 0 : -1" @click="msg.on = false; msg.act()">{{ msg.button }}</button></div>
     <Help v-if="ui.help !== null" />
   </template>
 </template>

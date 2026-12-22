@@ -11,7 +11,7 @@ const at = (page: string) => (page === 'set' ? '设置' : FN[page as FnId].name)
 /** 具体的选项和枪：排在功能后面，点了直接跳到那一行 */
 const FINE: Hit[] = [
   ...options.filter(o => !MORE.some(m => m.name === o.name)).map(o => ({ name: o.name, say: `在「${at(o.page)}」里`, words: o.say ?? '', go: o.page as PageId, tab: o.tab as SetTab | undefined, seek: { name: o.name, more: o.more } })),
-  ...GUNS.flatMap(([, l]) => l).flatMap(g => (['gun', 'kill'] as const).map(k => ({ name: `${g.name} 的${k === 'gun' ? '枪声' : '击杀音效'}`, say: '单独给这把枪换', words: g.id, go: k, seek: { name: '想给某把枪单独换？', gun: g.id } }))),
+  ...GUNS.flatMap(([, l]) => l).flatMap(g => (['gun', 'kill'] as const).filter(k => k === 'kill' || !/knife|grenade|molotov/.test(g.id)).map(k => ({ name: `${g.name} 的${k === 'gun' ? '枪声' : '击杀音效'}`, say: '单独给这把枪换', words: g.id, go: k, seek: { name: '想给某把枪单独换？', gun: g.id } }))),
 ];
 const q = ref(''), open = ref(false), i = ref(0), box = ref<HTMLElement>(), input = ref<HTMLInputElement>();
 function score(e: Hit, t: string) {
