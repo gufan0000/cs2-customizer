@@ -12,6 +12,7 @@ struct Fake {
     blocked: Cell<bool>,
     log: RefCell<Vec<String>>,
     view: Cell<Transform>,
+    warmed: Cell<u32>,
 }
 impl Backend for Rc<Fake> {
     fn current(&self) -> io::Result<Transform> {
@@ -22,6 +23,7 @@ impl Backend for Rc<Fake> {
             return Err(io::ErrorKind::Other.into());
         }
         self.view.set(v);
+        self.warmed.update(|n| n + u32::from(v == WARM));
         Ok(())
     }
     fn frame(&self) -> Duration {
@@ -262,4 +264,17 @@ fn legacy_zoom_and_offset() {
     r.run(press("mouse2", true), t);
     r.run(Event::Tick, t + ms(100));
     assert_eq!(r.last, (8., 850, 469));
+}
+
+#[test]
+fn warms_up_once_when_turned_on() {
+    let now = Instant::now();
+    let mut r = Runtime::new(Rc::new(Fake::default()), Arc::default(), now).unwrap();
+    r.run(Event::Configure(Box::default()), now);
+    assert_eq!(r.backend.warmed.get(), 0);
+    for _ in 0..2 {
+        r.run(Event::Configure(Box::new(config())), now);
+        assert_eq!(r.backend.view.get(), RESET);
+    }
+    assert_eq!(r.backend.warmed.get(), 1);
 }

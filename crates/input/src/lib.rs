@@ -118,7 +118,6 @@ fn raw(msg: &MSG, state: &Mutex<State>, out: &mut Vec<Press>) -> bool {
             &mut size,
             size_of::<RAWINPUTHEADER>() as u32,
         ) == u32::MAX
-            || data.header.hDevice.is_invalid()
         {
             return false;
         }
@@ -131,6 +130,7 @@ fn raw(msg: &MSG, state: &Mutex<State>, out: &mut Vec<Press>) -> bool {
                     state.lock().unwrap().mouse(flags, out)
                 }
             }
+            // 鼠标宏、改键软件发的键没有设备号，也要认；只跳过自己发的
             RIM_TYPEKEYBOARD => {
                 let k = data.data.keyboard;
                 if k.ExtraInformation != TAG && k.VKey != 255 && (k.Flags & 4 == 0 || k.VKey == 19)

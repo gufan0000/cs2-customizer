@@ -102,6 +102,8 @@ fn preview_bypasses_limits_but_disable_closes() {
     s.step(Event::Preview(true), 0);
     assert_eq!(s.step(Event::Timer, 0), Action::Show);
     s.step(Event::ShowResult(Ok(true)), 100);
+    assert_eq!(s.step(Event::Timer, 1600), Action::Feed);
+    assert_eq!(s.deadline(), Some(9100));
     assert_eq!(s.step(Event::Timer, 9100), Action::Feed);
     assert_eq!(s.deadline(), None);
     assert_eq!(

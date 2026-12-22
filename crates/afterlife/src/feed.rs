@@ -1,4 +1,4 @@
-//! 登录后可能被重定向到精选网格。只在专用抖音窗口首次显示后尝试一次，失败保留原页。
+//! 抖音第二次打开会跳到精选网格，偶尔还会停在出错页。替玩家点到「推荐」、刷新一次，看到视频就收手。
 use super::browser::Job;
 use serde_json::{json, Value};
 use std::{
@@ -11,6 +11,7 @@ use std::{
         Arc,
     },
     thread,
+    time::{Duration, Instant},
 };
 use windows::{
     core::{w, HSTRING},
@@ -46,7 +47,7 @@ impl Drop for Adjustment {
     }
 }
 
-pub(super) fn adjust(profile: &Path, job: &Job) -> Option<Adjustment> {
+pub(super) fn adjust(profile: &Path, job: &Job, done: Arc<AtomicBool>) -> Option<Adjustment> {
     let file = fs::read_to_string(profile.join("DevToolsActivePort")).ok()?;
     let mut lines = file.lines();
     let port = lines.next()?.parse().ok()?;
@@ -65,7 +66,26 @@ pub(super) fn adjust(profile: &Path, job: &Job) -> Option<Adjustment> {
     thread::Builder::new()
         .name("afterlife-feed".into())
         .spawn(move || {
-            let _ = click(port, &path, cancel);
+            let start = Instant::now();
+            let mut tries = 0;
+            while !cancel.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(30) {
+                let slow = start.elapsed() > Duration::from_secs(15);
+                match look(port, &path, &cancel, slow && tries == 0) {
+                    Some(Seen::Video) => {
+                        done.store(true, Ordering::Release);
+                        break;
+                    }
+                    Some(Seen::Fixed) => {
+                        tries += 1;
+                        // 点几次都不行就别再打扰
+                        if tries == 4 {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(1500));
+                    }
+                    _ => thread::sleep(Duration::from_millis(500)),
+                }
+            }
         })
         .ok()?;
     Some(guard)
@@ -95,7 +115,59 @@ struct Page {
     id: u32,
     cancel: Arc<AtomicBool>,
 }
+/// 看了一眼页面之后
+enum Seen {
+    Video,
+    /// 点了推荐，或者刷新了
+    Fixed,
+    Loading,
+}
 impl Page {
+    /// 找到几个，最多给 32 个
+    fn find(&mut self, query: &str) -> Option<Vec<Value>> {
+        let r = self.call("DOM.performSearch", json!({ "query": query }))?;
+        let n = r["resultCount"].as_u64()?;
+        if n == 0 {
+            return Some(vec![]);
+        }
+        let r = self.call(
+            "DOM.getSearchResults",
+            json!({"searchId":r["searchId"],"fromIndex":0,"toIndex":n.min(32)}),
+        )?;
+        r["nodeIds"].as_array().cloned()
+    }
+    fn recommend(&mut self) -> Option<Seen> {
+        let nodes = self.find("//*[self::a or self::span or self::li or self::div or self::p][normalize-space(.)='推荐']")?;
+        for id in nodes.iter().rev() {
+            let Some(model) = self.call("DOM.getBoxModel", json!({ "nodeId": id })) else {
+                continue;
+            };
+            let b = &model["model"]["content"];
+            let x = (b[0].as_f64()? + b[4].as_f64()?) / 2.;
+            let y = (b[1].as_f64()? + b[5].as_f64()?) / 2.;
+            if !(0.0..200.).contains(&x) || y < 0. {
+                continue;
+            }
+            // 登录框等遮挡时不能误点覆盖物。
+            let hit = self.call("DOM.getNodeForLocation", json!({"x":x as i32,"y":y as i32}))?;
+            if hit["nodeId"] != *id {
+                continue;
+            }
+            for event in ["mousePressed", "mouseReleased"] {
+                self.call(
+                    "Input.dispatchMouseEvent",
+                    json!({"type":event,"x":x,"y":y,"button":"left","clickCount":1}),
+                )?;
+            }
+            // 挪开，不然左下角一直挂着网址
+            self.call(
+                "Input.dispatchMouseEvent",
+                json!({"type":"mouseMoved","x":x + 200.,"y":y}),
+            )?;
+            return Some(Seen::Fixed);
+        }
+        Some(Seen::Loading)
+    }
     fn call(&mut self, method: &str, params: Value) -> Option<Value> {
         if self.cancel.load(Ordering::Acquire) {
             return None;
@@ -151,7 +223,7 @@ pub(super) fn landing(url: &str) -> bool {
     url.split(['?', '#']).next() == Some("https://www.douyin.com/jingxuan")
 }
 
-fn click(port: u16, path: &str, cancel: Arc<AtomicBool>) -> Option<()> {
+fn look(port: u16, path: &str, cancel: &Arc<AtomicBool>, slow: bool) -> Option<Seen> {
     unsafe {
         let client = Http::new(WinHttpOpen(
             w!("afterlife"),
@@ -185,7 +257,7 @@ fn click(port: u16, path: &str, cancel: Arc<AtomicBool>) -> Option<()> {
             socket,
             session: None,
             id: 0,
-            cancel,
+            cancel: cancel.clone(),
         };
         let targets = page.call("Target.getTargets", json!({}))?;
         let mut pages = targets["targetInfos"]
@@ -193,9 +265,11 @@ fn click(port: u16, path: &str, cancel: Arc<AtomicBool>) -> Option<()> {
             .iter()
             .filter(|t| t["type"] == "page");
         let target = pages.next()?;
-        if pages.next().is_some() || !landing(target["url"].as_str()?) {
+        let url = target["url"].as_str()?;
+        if pages.next().is_some() || !url.starts_with("https://www.douyin.com/") {
             return None;
         }
+        let landed = landing(url);
         let attached = page.call(
             "Target.attachToTarget",
             json!({"targetId":target["targetId"],"flatten":true}),
@@ -203,38 +277,21 @@ fn click(port: u16, path: &str, cancel: Arc<AtomicBool>) -> Option<()> {
         page.session = Some(attached["sessionId"].as_str()?.to_owned());
         page.call("DOM.enable", json!({}))?;
         page.call("DOM.getDocument", json!({"depth":1}))?;
-        let result=page.call("DOM.performSearch",json!({"query":"//*[self::a or self::span or self::li or self::div or self::p][normalize-space(.)='推荐']"}))?;
-        let count = result["resultCount"].as_u64()?;
-        if !(1..=32).contains(&count) {
-            return None;
+        if landed {
+            return page.recommend();
         }
-        let nodes = page.call(
-            "DOM.getSearchResults",
-            json!({"searchId":result["searchId"],"fromIndex":0,"toIndex":count}),
-        )?;
-        for id in nodes["nodeIds"].as_array()?.iter().rev() {
-            let Some(model) = page.call("DOM.getBoxModel", json!({"nodeId":id})) else {
-                continue;
-            };
-            let b = &model["model"]["content"];
-            let x = (b[0].as_f64()? + b[4].as_f64()?) / 2.;
-            let y = (b[1].as_f64()? + b[5].as_f64()?) / 2.;
-            if !(0.0..200.).contains(&x) || y < 0. {
-                continue;
-            }
-            // 登录框等遮挡时不能误点覆盖物。
-            let hit = page.call("DOM.getNodeForLocation", json!({"x":x as i32,"y":y as i32}))?;
-            if hit["nodeId"] != *id {
-                continue;
-            }
-            for event in ["mousePressed", "mouseReleased"] {
-                page.call(
-                    "Input.dispatchMouseEvent",
-                    json!({"type":event,"x":x,"y":y,"button":"left","clickCount":1}),
-                )?;
-            }
-            break;
+        if !page.find("//video")?.is_empty() {
+            return Some(Seen::Video);
+        }
+        // 正在登录的不能刷新，会把刚填的冲掉
+        let stuck = slow
+            && page
+                .find("//input[contains(@placeholder,'手机号')]")?
+                .is_empty();
+        if stuck || !page.find("//*[text()='服务器出现问题']")?.is_empty() {
+            page.call("Page.reload", json!({}))?;
+            return Some(Seen::Fixed);
         }
     }
-    Some(())
+    Some(Seen::Loading)
 }

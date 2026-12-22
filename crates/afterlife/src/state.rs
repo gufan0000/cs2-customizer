@@ -179,8 +179,10 @@ impl State {
                 Phase::Visible(t) if self.stay(t).is_some_and(|end| now >= end) => {
                     return self.retract(now, false)
                 }
-                Phase::Visible(_) if self.feed.is_some_and(|t| now >= t) => {
-                    self.feed = None;
+                Phase::Visible(t) if self.feed.is_some_and(|t| now >= t) => {
+                    // 早一次把画面调好，晚一次等声音建好了再补静音
+                    let late = t + 9000;
+                    self.feed = (now < late).then_some(late);
                     return Action::Feed;
                 }
                 Phase::Hidden(t) if now >= t => return self.retract(now, true),
@@ -205,7 +207,7 @@ impl State {
                         self.cooldown = now + 5000;
                     }
                     self.phase = Phase::Visible(now);
-                    self.feed = Some(now + 9000);
+                    self.feed = Some(now + 1500);
                     return Action::Opened;
                 }
                 _ => {}

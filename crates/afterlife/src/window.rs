@@ -1,10 +1,10 @@
 use super::{browser::Job, Settings, Why};
 use model::Side;
 use windows::{
-    core::{Owned, BOOL, PWSTR},
+    core::{w, Owned, BOOL, PWSTR},
     Win32::{
         Foundation::*,
-        Graphics::Gdi::*,
+        Graphics::{Dwm::*, Gdi::*},
         System::Threading::*,
         UI::{HiDpi::*, WindowsAndMessaging::*},
     },
@@ -103,6 +103,21 @@ pub(super) fn title_height(dpi: u32) -> i32 {
     ((dpi.max(96) + 1) / 3) as i32
 }
 
+/// 网页离窗口左、上、右、下各多远
+unsafe fn edges(h: HWND) -> Option<[i32; 4]> {
+    let page = FindWindowExW(Some(h), None, w!("Chrome_RenderWidgetHostHWND"), None).ok()?;
+    let (mut a, mut b) = (RECT::default(), RECT::default());
+    GetWindowRect(h, &mut a).ok()?;
+    GetWindowRect(page, &mut b).ok()?;
+    let e = [
+        b.left - a.left,
+        b.top - a.top,
+        a.right - b.right,
+        a.bottom - b.bottom,
+    ];
+    // 还没排好版时量到的不能用
+    e.iter().all(|v| (0..=150).contains(v)).then_some(e)
+}
 fn transfer(job: &Job, h: HWND, g: HWND, to_game: bool) -> bool {
     unsafe {
         let (from, to) = if to_game { (h, g) } else { (g, h) };
@@ -142,31 +157,42 @@ pub(super) fn place(job: &Job, h: HWND, s: &Settings, preview: bool) -> Result<(
             GWL_STYLE,
             style & !((WS_CAPTION | WS_THICKFRAME).0 as i32),
         );
-        // 跨屏后窗口 DPI 才更新，Chromium 自绘的标题栏要按新屏的 32 逻辑像素裁掉。
-        let mut title = 0;
-        for _ in 0..2 {
+        // 窗口底下垫着系统的浅色底，裁剪管不到它，会在顶上露一条
+        let none = DWMSBT_NONE;
+        let _ = DwmSetWindowAttribute(
+            h,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            (&raw const none).cast(),
+            size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+        );
+        // 只露出网页那一块。边框多宽要摆好才量得到，跨屏后还会变。
+        let mut edge = [0, title_height(GetDpiForWindow(h)), 0, 0];
+        for _ in 0..3 {
             if !owned(job, h) {
                 return Err(Why::Window);
             }
-            title = title_height(GetDpiForWindow(h));
+            let [l, t, r, b] = edge;
             SetWindowPos(
                 h,
                 Some(HWND_TOPMOST),
-                x,
-                y - title,
-                w,
-                height + title,
+                x - l,
+                y - t,
+                w + l + r,
+                height + t + b,
                 SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_SHOWWINDOW,
             )
             .map_err(|_| Why::Window)?;
-            if title_height(GetDpiForWindow(h)) == title {
+            let now = edges(h).unwrap_or([0, title_height(GetDpiForWindow(h)), 0, 0]);
+            if now == edge {
                 break;
             }
+            edge = now;
         }
         if !owned(job, h) {
             return Err(Why::Window);
         }
-        let region = CreateRectRgn(0, title, w, height + title);
+        let [l, t, ..] = edge;
+        let region = CreateRectRgn(l, t, l + w, t + height);
         if region.is_invalid() {
             return Err(Why::Window);
         }

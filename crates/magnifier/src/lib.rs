@@ -14,6 +14,8 @@ use std::{
 
 type Transform = (f32, i32, i32);
 const RESET: Transform = (1., 0, 0);
+/// 看不出来的一点点放大
+const WARM: Transform = (1.0001, 0, 0);
 
 fn transform(v: View, r: [i32; 4]) -> Transform {
     // API 原点在主屏左上角。目标屏两端映回原图后也必须留在该屏内。
@@ -47,6 +49,7 @@ struct Runtime<B: Backend> {
     applied: Option<String>,
     requested: Option<String>,
     prepared: bool,
+    warm: bool,
 }
 
 impl<B: Backend> Runtime<B> {
@@ -60,6 +63,7 @@ impl<B: Backend> Runtime<B> {
             applied: None,
             requested: None,
             prepared: false,
+            warm: false,
         };
         rt.apply(RESET)?;
         Ok(rt)
@@ -85,6 +89,11 @@ impl<B: Backend> Runtime<B> {
         }
     }
     fn run(&mut self, event: Event, now: Instant) -> Option<Duration> {
+        // 系统第一次放大要准备 0.2 秒，开着功能就先准备好，别让第一次开镜等
+        if !self.warm && self.last == RESET && matches!(&event, Event::Configure(m) if m.on) {
+            self.warm = self.apply(WARM).is_ok();
+            let _ = self.apply(RESET);
+        }
         let screen = if self.state.listening()
             || self.applied.is_some()
             || matches!(&event, Event::Press(p) if p.down && self.state.accepts(&p.key))

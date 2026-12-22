@@ -4,6 +4,12 @@ use std::{
     fs::{self, File},
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    thread,
+    time::{Duration, Instant},
 };
 use windows::{
     core::{Interface, Owned, BOOL, PCWSTR, PWSTR},
@@ -113,7 +119,6 @@ pub(super) fn command(exe: &Path, profile: &Path, s: &Settings) -> Result<Vec<u1
 
 pub(super) struct Job {
     handle: Owned<HANDLE>,
-    root: Owned<HANDLE>,
     _lock: File,
 }
 
@@ -177,10 +182,24 @@ impl Job {
             }
             Ok(Self {
                 handle,
-                root,
                 _lock: lock,
             })
         }
+    }
+    /// 还有没有进程活着。不能只看最先开的那个：Edge 会换个新进程接着跑，它自己马上退出
+    fn alive(&self) -> bool {
+        let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        unsafe {
+            QueryInformationJobObject(
+                Some(*self.handle),
+                JobObjectBasicAccountingInformation,
+                (&raw mut info).cast(),
+                size_of_val(&info) as u32,
+                None,
+            )
+        }
+        .is_err()
+            || info.ActiveProcesses > 0
     }
     pub fn owns(&self, pid: u32) -> bool {
         unsafe {
@@ -235,9 +254,11 @@ pub(super) struct Browser {
     job: Option<Job>,
     hwnd: HWND,
     com: bool,
-    /// 刚打开，还没补过静音；里面是要不要调抖音的画面
-    adjust: Option<bool>,
+    /// 抖音的画面调好了没有；别的网站不用调
+    adjust: Option<Arc<AtomicBool>>,
     pending: Option<super::feed::Adjustment>,
+    /// 刚又弹出来，还要再催一次播放
+    nudge: bool,
 }
 
 impl Browser {
@@ -252,6 +273,7 @@ impl Browser {
             com: false,
             adjust: None,
             pending: None,
+            nudge: false,
         }
     }
 }
@@ -276,13 +298,13 @@ impl Backend for Browser {
                 self.com = true;
             }
             self.job = Some(Job::start(&self.profile, s)?);
-            self.adjust = Some(s.platform == "douyin");
+            self.adjust = (s.platform == "douyin").then(Arc::default);
             return Ok(false);
         }
         let job = self.job.as_ref().unwrap();
         if self.hwnd.is_invalid() {
             let Some(h) = window::find(Some(job)) else {
-                if unsafe { WaitForSingleObject(*job.root, 0) } == WAIT_OBJECT_0 {
+                if !job.alive() {
                     return Err(Why::Launch);
                 }
                 return Ok(false);
@@ -295,11 +317,13 @@ impl Backend for Browser {
         if resume {
             job.mute(false).map_err(|_| Why::Audio)?;
             window::media(job, h, 46)?;
+            self.nudge = true;
         }
         Ok(true)
     }
     fn hide(&mut self) -> Result<(), Why> {
         self.pending = None;
+        self.nudge = false;
         let job = self.job.as_ref().ok_or(Why::Window)?;
         let h = self.hwnd;
         let pause = window::media(job, h, 47);
@@ -325,7 +349,10 @@ impl Backend for Browser {
                         && PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok()
                     {
                         // 先让浏览器落盘登录态，超时才由作业对象兜底。
-                        WaitForSingleObject(*job.root, 1000);
+                        let until = Instant::now() + Duration::from_secs(1);
+                        while job.alive() && Instant::now() < until {
+                            thread::sleep(Duration::from_millis(20))
+                        }
                     }
                 }
             }
@@ -333,13 +360,19 @@ impl Backend for Browser {
         }
     }
     fn feed(&mut self) {
-        if let Some(tune) = self.adjust.take() {
-            if let Some(job) = &self.job {
-                // 上次没来得及还原的静音，这时声音已经建好了
-                let _ = job.mute(false);
-                if tune && window::owned(job, self.hwnd) {
-                    self.pending = super::feed::adjust(&self.profile, job);
-                }
+        let Some(job) = &self.job else { return };
+        // 刚露面时网页还没醒，头一次的「播放」可能没人理
+        if std::mem::take(&mut self.nudge) {
+            let _ = window::media(job, self.hwnd, 46);
+        }
+        // 上次没来得及还原的静音
+        let _ = job.mute(false);
+        if let Some(done) = &self.adjust {
+            if self.pending.is_none()
+                && !done.load(Ordering::Acquire)
+                && window::owned(job, self.hwnd)
+            {
+                self.pending = super::feed::adjust(&self.profile, job, done.clone());
             }
         }
     }
