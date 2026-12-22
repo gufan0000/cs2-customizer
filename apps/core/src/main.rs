@@ -1,1 +1,701 @@
-fn main() {}
+#![windows_subsystem = "windows"]
+mod brain;
+mod game;
+mod pipe;
+mod sound;
+mod storage;
+mod win;
+
+use brain::{Action, Brain, Target};
+use engine::{
+    server::{GsiServer, Packet},
+    Engine, EngineConfig,
+};
+use model::*;
+use serde_json::{json, Value};
+use std::{
+    collections::VecDeque,
+    env, fs,
+    io::Write,
+    net::{Ipv4Addr, TcpStream},
+    path::PathBuf,
+    sync::{
+        mpsc::{self, SyncSender},
+        Arc, Mutex,
+    },
+    thread,
+    time::{Duration, Instant, SystemTime},
+};
+use storage::{log, Data};
+
+type Bus = SyncSender<Msg>;
+// Slow work runs on the already bounded request threads, never on the event loop.
+type Reply = Box<dyn FnOnce() -> Value + Send>;
+static IMPORT: Mutex<()> = Mutex::new(());
+enum Msg {
+    Request(Call, SyncSender<Reply>),
+    Packet(u16, Packet),
+    Listen(pipe::Subscriber),
+    Closed(u64),
+    LibraryChanged(Box<library::Library>),
+    Probe(Option<cfg::RunningGame>, Option<PathBuf>),
+    Show,
+    UiExit(u32),
+    Quit,
+    Shutdown(SyncSender<()>),
+}
+
+struct Receiver {
+    port: u16,
+    live: Arc<()>,
+}
+impl Receiver {
+    fn start(server: GsiServer, bus: Bus) -> Self {
+        let port = server.port();
+        let live = Arc::new(());
+        let weak = Arc::downgrade(&live);
+        thread::spawn(move || {
+            while weak.strong_count() > 0 {
+                if let Some(p) = server.recv_timeout(Duration::from_secs(86400)) {
+                    if weak.strong_count() == 0 || bus.send(Msg::Packet(port, p)).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        Self { port, live }
+    }
+    fn retire(self) {
+        drop(self.live);
+        // Wake the blocking server receiver so it can release the old port.
+        thread::spawn(move || {
+            if let Ok(mut socket) = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port)) {
+                let _ = socket.write_all(
+                    b"POST / HTTP/1.1\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                );
+            }
+        });
+    }
+}
+struct Core {
+    data: Data,
+    roots: Vec<PathBuf>,
+    test: bool,
+    bus: Bus,
+    pipe: String,
+    ui: Option<win::Ui>,
+    listeners: Vec<pipe::Subscriber>,
+    diagnoses: Vec<SyncSender<Reply>>,
+    engine: Engine,
+    server: Receiver,
+    brain: Brain,
+    audio: sound::Output,
+    game: game::Game,
+    hud: cfg::HudRuntime,
+    last_status: Status,
+    status_after: u64,
+    status_at: Option<u64>,
+    last_packet: Option<u64>,
+    recent: VecDeque<LogLine>,
+    port_pending: bool,
+}
+fn config(s: &Settings) -> EngineConfig {
+    EngineConfig {
+        mode: s.general.mode,
+        steam_id: s.general.steam_id.clone(),
+    }
+}
+fn stringify(e: impl ToString) -> String {
+    e.to_string()
+}
+fn due(at: Option<u64>, now: u64) -> bool {
+    at.is_some_and(|t| t <= now)
+}
+impl Core {
+    fn push(&mut self, p: impl serde::Serialize) {
+        if self.listeners.is_empty() {
+            return;
+        }
+        let line = Arc::new(serde_json::to_vec(&p).unwrap());
+        self.listeners.retain(|s| s.push(&line));
+    }
+    fn status(&mut self, now: u64) {
+        self.game.status.game.clone_from(self.engine.state());
+        self.game.status.output_device = self.audio.name();
+        self.status_at = None;
+        if self.game.status == self.last_status {
+            return;
+        }
+        if now < self.status_after {
+            self.status_at = Some(self.status_after);
+            return;
+        }
+        self.last_status.clone_from(&self.game.status);
+        self.status_after = now + 250;
+        self.push(Push::Status {
+            status: Box::new(self.last_status.clone()),
+        })
+    }
+    fn show(&mut self) {
+        if let Some(ui) = &mut self.ui {
+            ui.foreground();
+            ui.pending_show = !ui.connected;
+            if ui.closing.is_some() {
+                ui.terminate();
+                return;
+            }
+        } else if !self.test {
+            let exe = env::current_exe().unwrap().with_file_name("fanpai-ui.exe");
+            self.ui = win::Ui::launch(&exe, &self.pipe, self.bus.clone()).ok();
+            if self.ui.is_none() {
+                log(&self.data.dir, "ui_failed")
+            }
+        }
+        self.push(json!({"type":"show"}))
+    }
+    fn record(&mut self, what: String, result: String, played: bool) {
+        if self.recent.len() == 200 {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(LogLine {
+            at: SystemTime::UNIX_EPOCH
+                .elapsed()
+                .unwrap_or_default()
+                .as_secs_f64()
+                * 1000.,
+            what,
+            result,
+            played,
+        });
+    }
+    fn actions(&mut self, actions: Vec<Action>, preview: bool, now: u64) {
+        for action in actions {
+            match action {
+                Action::Dispatch(event) => self.push(Push::Event { event }),
+                Action::Play(p) => {
+                    let what = format!("{}{:?}", if preview { "Preview." } else { "" }, p.kind);
+                    let name = p
+                        .path
+                        .as_ref()
+                        .map(|p| {
+                            p.strip_prefix(
+                                self.roots
+                                    .iter()
+                                    .find(|root| p.starts_with(root))
+                                    .unwrap_or(&self.roots[0]),
+                            )
+                            .unwrap_or(p)
+                            .display()
+                            .to_string()
+                        })
+                        .unwrap_or_else(|| "Test".into());
+                    match self.audio.play(p, preview) {
+                        Ok(()) => self.record(what, name, true),
+                        Err(e) => self.record(what, e.into(), false),
+                    }
+                }
+                Action::Skip(k, reason) => self.record(format!("{k:?}"), reason.into(), false),
+                Action::Stop(g) => self.audio.stop(g),
+                Action::Kit(id) => {
+                    let result = self.data.load(&id).map_err(stringify).and_then(|s| {
+                        self.set(self.data.store.get().0, self.brain.kit(s), now, None)
+                    });
+                    if result.is_err() {
+                        self.record("MapKit".into(), "invalid_snapshot".into(), false)
+                    }
+                }
+                Action::Preload => self.audio.preload(self.brain.paths()),
+            }
+        }
+    }
+    fn events(&mut self, events: Vec<GameEvent>, now: u64) {
+        for e in events {
+            if matches!(e, GameEvent::Connected { .. }) {
+                self.game.probe(&self.bus, &self.brain.s)
+            }
+            if matches!(
+                e,
+                GameEvent::Connected { on: false }
+                    | GameEvent::RoundReset
+                    | GameEvent::MatchReset { .. }
+            ) {
+                self.audio.clear()
+            }
+            self.hud.event(now, &e, self.engine.state());
+            let actions = self.brain.event(&e, self.engine.state(), now);
+            self.actions(actions, false, now);
+        }
+    }
+    fn set(
+        &mut self,
+        base: u32,
+        mut s: Settings,
+        now: u64,
+        snapshot: Option<&str>,
+    ) -> Result<u32, String> {
+        if base != self.data.store.get().0 {
+            return Err(::settings::SetError::Stale.to_string());
+        }
+        game::compile(&s)?;
+        ::settings::normalize(&mut s);
+        let server = if !self.test && s.general.gsi_port != self.server.port {
+            Some(GsiServer::start(s.general.gsi_port).map_err(stringify)?)
+        } else {
+            None
+        };
+        let actual = server.as_ref().map_or(self.server.port, GsiServer::port);
+        let retarget = actual != s.general.gsi_port;
+        s.general.gsi_port = actual;
+        game::compile(&s)?;
+        // Store::restore preserves unknown fields. If the port is occupied, save
+        // the adjusted version directly so we never persist an unusable port.
+        if snapshot.is_some() && retarget {
+            self.data
+                .store
+                .take_snapshot("恢复前", true)
+                .map_err(stringify)?;
+        }
+        let old = &self.brain.s;
+        let run_changed = old.general.autostart != s.general.autostart && !self.test;
+        if run_changed {
+            win::autostart(s.general.autostart).map_err(stringify)?
+        }
+        let commit = match snapshot {
+            Some(id) if !retarget => self.data.store.restore(id),
+            _ => self.data.store.set(base, s),
+        };
+        let rev = match commit {
+            Ok(r) => r,
+            Err(e) => {
+                if run_changed {
+                    let _ = win::autostart(old.general.autostart);
+                }
+                return Err(e.to_string());
+            }
+        };
+        if let Some(server) = server {
+            std::mem::replace(&mut self.server, Receiver::start(server, self.bus.clone())).retire()
+        }
+        let s = self.data.store.get().1.clone();
+        if s.general.onboarded {
+            self.data.onboard()
+        }
+        self.game.changed(old, &s, now);
+        if old.general.game_dir != s.general.game_dir {
+            self.game.probe(&self.bus, &s)
+        }
+        if old.hud != s.hud {
+            self.hud.configure(&s.hud, now)
+        }
+        if old.cues != s.cues {
+            self.brain.low_at = self.engine.state().alive.then_some(now)
+        }
+        if old.general.mode != s.general.mode || old.general.steam_id != s.general.steam_id {
+            self.engine.configure(config(&s))
+        }
+        if old.gun_sound != s.gun_sound
+            || old.volume != s.volume
+            || old.cues != s.cues
+            || old.kill_sound != s.kill_sound
+            || old.kill_voice != s.kill_voice
+            || old.switch_sound != s.switch_sound
+            || old.reload_sound != s.reload_sound
+        {
+            self.audio.clear()
+        }
+        self.audio.normalize(s.volume.normalize);
+        self.brain.s = s.clone();
+        self.audio.preload(self.brain.paths());
+        self.push(Push::Settings {
+            rev,
+            settings: Box::new(s),
+        });
+        Ok(rev)
+    }
+    fn request(&mut self, c: Call, now: u64) -> Reply {
+        match c {
+            Call::Peaks {
+                kind,
+                style,
+                weapon,
+            } => {
+                let levels = if matches!(kind, SoundKind::Kill | SoundKind::Voice) {
+                    5
+                } else {
+                    1
+                };
+                let mut paths = vec![];
+                for streak in 1..=levels {
+                    let t = Target {
+                        weapon: weapon.as_deref(),
+                        streak,
+                        ..Default::default()
+                    };
+                    paths.push(self.brain.resolve(kind, t, &style));
+                }
+                let clips = self.audio.clips();
+                Box::new(move || json!({"ok":sound::waves(&clips,paths)}))
+            }
+            Call::Import { paths } => {
+                let roots = self.roots.clone();
+                let tx = self.bus.clone();
+                Box::new(move || {
+                    let _guard = IMPORT.lock().unwrap_or_else(|e| e.into_inner());
+                    let paths = paths.into_iter().map(PathBuf::from).collect::<Vec<_>>();
+                    let report = library::import(&roots[0], &paths);
+                    let _ = tx.send(Msg::LibraryChanged(Box::new(library::Library::scan(
+                        &roots,
+                    ))));
+                    json!({"ok":report})
+                })
+            }
+            _ => {
+                let result = self.call(c, now);
+                Box::new(move || match result {
+                    Ok(v) => json!({"ok":v}),
+                    Err(e) => json!({"err":e}),
+                })
+            }
+        }
+    }
+    fn call(&mut self, c: Call, now: u64) -> Result<Value, String> {
+        match c {
+            Call::Hello => {
+                self.game.status.output_device = self.audio.name();
+                Ok(json!(Hello {
+                    version: env!("CARGO_PKG_VERSION").into(),
+                    rev: self.data.store.get().0,
+                    settings: self.brain.s.clone(),
+                    status: self.game.status.clone(),
+                    imported: self.data.imported.clone()
+                }))
+            }
+            Call::SetSettings { base, settings } => {
+                Ok(json!(self.set(base, *settings, now, None)?))
+            }
+            Call::Preview { what } => {
+                self.audio.stop_preview();
+                let actions = self.brain.preview(what);
+                self.actions(actions, true, now);
+                Ok(Value::Null)
+            }
+            Call::StopPreview => {
+                self.audio.stop_preview();
+                Ok(Value::Null)
+            }
+            Call::Library => Ok(json!(self.brain.lib.summary())),
+            Call::Peaks { .. } | Call::Import { .. } => unreachable!(),
+            Call::Recent => Ok(json!(self.recent)),
+            Call::Snapshots => Ok(json!(self.data.store.snapshots())),
+            Call::TakeSnapshot { name } => Ok(json!(self
+                .data
+                .store
+                .take_snapshot(&name, false)
+                .map_err(stringify)?)),
+            Call::RestoreSnapshot { id } => {
+                let s = self.data.load(&id).map_err(stringify)?;
+                Ok(json!(self.set(
+                    self.data.store.get().0,
+                    s,
+                    now,
+                    Some(&id)
+                )?))
+            }
+            Call::DeleteSnapshot { id } => {
+                self.data.delete(&id).map_err(stringify)?;
+                Ok(Value::Null)
+            }
+            Call::RepairGame => {
+                self.game.repair(&self.brain.s)?;
+                Ok(Value::Null)
+            }
+            Call::Diagnose => {
+                self.game.status.output_device = self.audio.name();
+                let data = self
+                    .last_packet
+                    .is_some_and(|at| now.saturating_sub(at) < 30000);
+                Ok(json!(self.game.diagnose(&self.brain.s, data)))
+            }
+            Call::Microphones => Ok(json!(if self.test {
+                vec![]
+            } else {
+                win::microphones().map_err(stringify)?
+            })),
+            Call::Quit => Ok(Value::Null),
+            Call::ReadCrosshair { .. }
+            | Call::ShareCrosshair
+            | Call::IconFile { .. }
+            | Call::Listen => Err("unsupported".into()),
+        }
+    }
+
+    fn handle(&mut self, msg: Msg, start: Instant, now: u64) -> bool {
+        match msg {
+            Msg::Packet(port, p) if port == self.server.port => {
+                let received = p.received.saturating_duration_since(start).as_millis() as u64;
+                self.last_packet = Some(received);
+                if now.saturating_sub(received) > 500 {
+                    self.record("GSI".into(), "late_packet".into(), false)
+                }
+                let mut events = vec![];
+                self.engine.packet(received, now, &p.json, &mut events);
+                self.events(events, now);
+            }
+            Msg::Request(Call::Diagnose, reply) if !self.test => {
+                self.diagnoses.push(reply);
+                self.game.probe(&self.bus, &self.brain.s);
+            }
+            Msg::Request(c, reply) => {
+                let _ = reply.try_send(self.request(c, now));
+            }
+            Msg::Listen(s) => {
+                if let Some(ui) = &mut self.ui {
+                    if ui.pid == s.pid {
+                        ui.connected = true;
+                        ui.closing = None;
+                        if std::mem::take(&mut ui.pending_show) {
+                            s.push(&Arc::new(br#"{"type":"show"}"#.to_vec()));
+                        }
+                    }
+                }
+                self.listeners.push(s);
+            }
+            Msg::Closed(id) => {
+                self.listeners.retain(|s| s.id != id);
+                if let Some(ui) = &mut self.ui {
+                    if ui.connected && !self.listeners.iter().any(|s| s.pid == ui.pid) {
+                        ui.connected = false;
+                        ui.closing = Some(now + 10000);
+                    }
+                }
+            }
+            Msg::Show => self.show(),
+            Msg::UiExit(pid) if self.ui.as_ref().is_some_and(|u| u.pid == pid) => {
+                let ui = self.ui.take().unwrap();
+                self.listeners.retain(|s| s.pid != pid);
+                if ui.pending_show {
+                    self.show()
+                } else if !self.brain.s.general.keep_running {
+                    return false;
+                }
+            }
+            Msg::LibraryChanged(lib) => {
+                self.brain.lib = *lib;
+                self.audio.preload(self.brain.paths());
+                self.push(Push::LibraryChanged)
+            }
+            Msg::Probe(running, dir) => {
+                self.game.probed(running, dir, &self.brain.s);
+                if std::mem::take(&mut self.port_pending)
+                    && self.game.port_changed(&self.brain.s).is_err()
+                {
+                    log(&self.data.dir, "port_failed")
+                }
+                for reply in std::mem::take(&mut self.diagnoses) {
+                    let _ = reply.try_send(self.request(Call::Diagnose, now));
+                }
+            }
+            Msg::Quit => return false,
+            _ => {}
+        }
+        true
+    }
+    fn tick(&mut self, now: u64) {
+        if due(self.engine.next_tick(), now) {
+            let mut events = vec![];
+            self.engine.tick(now, &mut events);
+            self.events(events, now);
+        }
+        if due(self.brain.low_at, now) {
+            if let Some(a) = self.brain.low(self.engine.state(), now) {
+                self.actions(vec![a], false, now)
+            }
+        }
+        if due(self.hud.next_tick(), now) {
+            self.hud.tick(now)
+        }
+        if let Some(text) = self.hud.take_change() {
+            self.game.color(text, now)
+        }
+        if due(self.game.hud_at, now) {
+            self.game.write_color(now)
+        }
+        if due(self.game.repair_at, now) && self.game.repair(&self.brain.s).is_err() {
+            log(&self.data.dir, "repair_failed")
+        }
+        if let Some(ui) = &mut self.ui {
+            if due(ui.closing, now) {
+                ui.closing = None;
+                ui.terminate()
+            }
+        }
+        self.status(now);
+    }
+    fn deadline(&self) -> Option<u64> {
+        [
+            self.engine.next_tick(),
+            self.brain.low_at,
+            self.hud.next_tick(),
+            self.game.hud_at,
+            self.game.repair_at,
+            self.status_at,
+            self.ui.as_ref().and_then(|u| u.closing),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+    fn run(mut self, rx: mpsc::Receiver<Msg>, start: Instant) {
+        let now = || start.elapsed().as_millis() as u64;
+        let mut ack = None;
+        loop {
+            self.tick(now());
+            let message = match self.deadline() {
+                Some(at) => rx.recv_timeout(Duration::from_millis(at.saturating_sub(now()))),
+                None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+            };
+            match message {
+                Ok(Msg::Shutdown(tx)) => {
+                    ack = Some(tx);
+                    break;
+                }
+                Ok(msg) => {
+                    if !self.handle(msg, start, now()) {
+                        break;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(_) => {}
+            }
+        }
+        thread::spawn(|| {
+            thread::sleep(Duration::from_millis(1850));
+            std::process::exit(1)
+        });
+        self.audio.clear();
+        self.game
+            .color(format!("cl_hud_color {}\n", self.brain.s.hud.base), now());
+        self.game.write_color(now());
+        drop(self.audio);
+        drop(self.ui);
+        log(&self.data.dir, "exit");
+        if let Some(tx) = ack {
+            let _ = tx.send(());
+        }
+    }
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let start = Instant::now();
+    let test_id = env::var("FANPAI_CORE_TEST").ok();
+    let test = test_id.is_some();
+    if test_id
+        .as_ref()
+        .is_some_and(|id| id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err("test_id".into());
+    }
+    let show = !env::args_os().any(|a| a == "--background");
+    let (bus, rx) = mpsc::sync_channel(128);
+    let Some((_instance, pipe)) = pipe::start(bus.clone(), test_id.as_deref(), show)? else {
+        return Ok(());
+    };
+    let dir = if test {
+        PathBuf::from(env::var_os("FANPAI_DATA_DIR").ok_or("test_dir")?)
+    } else {
+        ::settings::data_dir()
+    };
+    let fixed = test.then(|| dir.join("game-root"));
+    if test && (!dir.is_absolute() || !dir.is_dir()) {
+        return Err("test_dir".into());
+    }
+    let old = if test {
+        Some(dir.join("legacy"))
+    } else {
+        ::settings::legacy_dir()
+    };
+    let mut data = Data::open(dir, old)?;
+    log(&data.dir, "start");
+    let audio = sound::Output::start(&data.dir, test);
+    let mut s = data.store.get().1.clone();
+    let listener = GsiServer::start(if test { 0 } else { s.general.gsi_port })?;
+    let port_pending = listener.port() != s.general.gsi_port;
+    if port_pending {
+        s.general.gsi_port = listener.port();
+        data.store.set(data.store.get().0, s.clone())?;
+    }
+    let mut game = game::Game::new(fixed, &s);
+    game.probe(&bus, &s);
+    if test && port_pending {
+        game.port_changed(&s)?
+    }
+    let server = Receiver::start(listener, bus.clone());
+    let mut roots = vec![data.dir.join("library")];
+    if !test {
+        roots.push(env::current_exe()?.with_file_name("library"))
+    }
+    fs::create_dir_all(&roots[0])?;
+    let lib = library::Library::scan(&roots);
+    if let Some(old) = data.legacy.take() {
+        let (tx, roots, dir) = (bus.clone(), roots.clone(), data.dir.clone());
+        thread::spawn(move || {
+            let _guard = IMPORT.lock().unwrap_or_else(|e| e.into_inner());
+            let src = old.join("resources");
+            if library::copy_legacy(
+                if src.is_dir() { &src } else { &old },
+                &roots[0],
+                &mut |_, _| true,
+            )
+            .is_ok()
+            {
+                let _ = fs::remove_file(dir.join("copy-pending"));
+            }
+            let _ = tx.send(Msg::LibraryChanged(Box::new(library::Library::scan(
+                &roots,
+            ))));
+        });
+    }
+    let _tray = if test {
+        None
+    } else {
+        win::Tray::start(bus.clone())
+    };
+    let engine = Engine::new(config(&s));
+    let hud = cfg::HudRuntime::new(&s.hud);
+    audio.normalize(s.volume.normalize);
+    let brain = Brain::new(s, lib, SystemTime::UNIX_EPOCH.elapsed()?.as_nanos() as u64);
+    audio.preload(brain.paths());
+    let mut core = Core {
+        data,
+        roots,
+        test,
+        bus,
+        pipe,
+        ui: None,
+        listeners: vec![],
+        diagnoses: vec![],
+        engine,
+        server,
+        brain,
+        audio,
+        game,
+        hud,
+        last_status: Status::default(),
+        status_after: 0,
+        status_at: None,
+        last_packet: None,
+        recent: VecDeque::new(),
+        port_pending,
+    };
+    if show {
+        core.show()
+    }
+    core.run(rx, start);
+    Ok(())
+}
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("{e}");
+        std::process::exit(1)
+    }
+}

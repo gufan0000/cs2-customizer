@@ -1,0 +1,340 @@
+use super::*;
+use std::{
+    fs,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+fn fixture() -> Brain {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let base = std::env::current_exe()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_owned();
+    let dir = base.join(format!(
+        "brain-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir(&dir).unwrap();
+    for name in [
+        "kill_sounds/A/1",
+        "kill_sounds/A/1-2",
+        "kill_sounds/A/1-headshot",
+        "kill_sounds/A/3",
+        "kill_sounds/B/1",
+        "kill_voices/V/1",
+        "kill_voices/Q/1",
+        "gun_sounds/ak47/G/a",
+        "reload_sounds/weapon_ak47/R/a",
+        "switch_weapons/weapon_ak47/S/a",
+        "death/D",
+        "grenade_sounds/smoke/X/a",
+        "health_warning/L/a",
+        "round_sounds/win/W/win",
+        "round_sounds/mvp/M/mvp",
+        "c4_sounds/C/planted",
+        "round_sounds/assist/H/assist",
+    ] {
+        let path = dir.join(format!("audio/{name}.wav"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, []).unwrap();
+    }
+    let lib = library::Library::scan(std::slice::from_ref(&dir));
+    assert_eq!(dir.parent(), Some(base.as_path()));
+    fs::remove_dir_all(dir).unwrap();
+    let mut s = Settings::default();
+    s.kill_sound.on = true;
+    s.kill_sound.style = Some("A".into());
+    s.kill_voice.on = true;
+    s.kill_voice.style = Some("V".into());
+    s.gun_sound.on = true;
+    s.gun_sound.style = Some("G".into());
+    s.switch_sound.on = true;
+    s.switch_sound.style = Some("S".into());
+    s.reload_sound.on = true;
+    s.reload_sound.style = Some("R".into());
+    s.cues.on = true;
+    s.cues.death = Some("D".into());
+    s.cues.grenades.insert("smokegrenade".into(), "X".into());
+    for (cue, style) in [
+        (Cue::LowHealth, "L"),
+        (Cue::RoundWin, "W"),
+        (Cue::Mvp, "M"),
+        (Cue::BombPlanted, "C"),
+        (Cue::Assist, "H"),
+    ] {
+        s.cues.styles.insert(cue, style.into());
+    }
+    Brain::new(s, lib, 1)
+}
+fn plays(a: &[Action]) -> Vec<&Sound> {
+    a.iter()
+        .filter_map(|a| {
+            if let Action::Play(p) = a {
+                Some(p)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+fn kill() -> E {
+    E::Kill {
+        weapon: Some("ak47".into()),
+        headshot: true,
+        streak: 1,
+    }
+}
+fn fire() -> E {
+    E::Shot {
+        weapon: "ak47".into(),
+        count: 3,
+        burst: true,
+    }
+}
+fn event(b: &mut Brain, e: E) -> Vec<Action> {
+    b.event(&e, &GameState::default(), 0)
+}
+
+#[test]
+fn overrides_and_null_are_independent() {
+    let mut b = fixture();
+    b.s.kill_sound
+        .per_weapon
+        .insert("ak47".into(), Some("B".into()));
+    b.s.kill_voice
+        .per_weapon
+        .insert("ak47".into(), Some("Q".into()));
+    let a = event(&mut b, kill());
+    let p = plays(&a);
+    assert_eq!(p.len(), 2);
+    assert!(p[0].path.as_ref().unwrap().ends_with("B/1.wav"));
+    assert!(p[1].path.as_ref().unwrap().ends_with("Q/1.wav"));
+    b.s.kill_sound.per_weapon.insert("ak47".into(), None);
+    let a = event(&mut b, kill());
+    assert_eq!(plays(&a)[0].kind, K::Voice);
+    assert!(matches!(a[1], Action::Skip(K::Kill, "unselected")));
+}
+#[test]
+fn headshot_streak_and_rotation() {
+    let mut b = fixture();
+    assert!(plays(&event(&mut b, kill()))[0]
+        .path
+        .as_ref()
+        .unwrap()
+        .ends_with("1-headshot.wav"));
+    b.s.kill_sound.headshot = false;
+    let mut last = None;
+    for _ in 0..12 {
+        let a = event(&mut b, kill());
+        let p = plays(&a)[0];
+        assert_ne!(p.path, last);
+        assert!(!p.path.as_ref().unwrap().ends_with("1-headshot.wav"));
+        last = p.path.clone();
+    }
+    for mode in [GameMode::Match, GameMode::Deathmatch] {
+        b.s.general.mode = mode;
+        assert!(plays(&b.kill(7, false, None, false))[0]
+            .path
+            .as_ref()
+            .unwrap()
+            .ends_with("3.wav"));
+    }
+}
+#[test]
+fn shot_spacing_and_duck() {
+    let mut b = fixture();
+    b.s.gun_sound.per_weapon_duck.insert(
+        "ak47".into(),
+        DuckTune {
+            hold_ms: Some(330),
+            to: Some(0.1),
+        },
+    );
+    let expected = audio::duck_for("ak47", &b.s.gun_sound, true);
+    let a = event(&mut b, fire());
+    let p = plays(&a)[0];
+    assert_eq!(p.repeat.count, 3);
+    assert_eq!(
+        p.repeat.every_ms,
+        Weapon::by_id("ak47").unwrap().period_ms as u32
+    );
+    let d = p.duck.as_ref().unwrap();
+    assert_eq!(d.to, expected.to);
+    assert_eq!(d.hold_ms, expected.hold_ms + 2 * p.repeat.every_ms);
+    b.s.gun_sound.duck = false;
+    assert!(plays(&event(&mut b, fire()))[0].duck.is_none());
+    b.s.gun_sound.duck = true;
+    b.s.gun_sound.per_weapon.insert("ak47".into(), None);
+    assert!(plays(&event(&mut b, fire())).is_empty());
+}
+#[test]
+fn weapon_and_cue_routes_are_preloaded() {
+    let mut b = fixture();
+    let paths = b.paths();
+    for (e, k) in [
+        (
+            E::WeaponSwitched {
+                weapon: "ak47".into(),
+                class: WeaponClass::Rifle,
+            },
+            K::Switch,
+        ),
+        (
+            E::ReloadStarted {
+                weapon: "ak47".into(),
+            },
+            K::Reload,
+        ),
+        (
+            E::GrenadeThrown {
+                weapon: "smokegrenade".into(),
+            },
+            K::Grenade,
+        ),
+        (E::Death, K::Death),
+        (E::Cue { cue: Cue::RoundWin }, K::Cue),
+        (fire(), K::Gun),
+        (kill(), K::Kill),
+    ] {
+        let a = event(&mut b, e.clone());
+        assert_eq!(plays(&a)[0].kind, k);
+        for p in plays(&a) {
+            assert!(paths.contains(p.path.as_ref().unwrap()))
+        }
+        let before = b.s.clone();
+        b.s = Settings::default();
+        assert!(plays(&event(&mut b, e)).is_empty());
+        b.s = before;
+    }
+    for finished in [false, true] {
+        assert_ne!(
+            event(&mut b, E::ReloadEnded { finished })
+                .iter()
+                .any(|a| matches!(a, Action::Stop(Group::Reload))),
+            finished
+        );
+    }
+}
+#[test]
+fn health_timer_resets_and_cancels() {
+    let mut b = fixture();
+    let mut st = GameState {
+        health: 19,
+        alive: true,
+        connected: true,
+        ..Default::default()
+    };
+    assert!(matches!(b.low(&st, 1), Some(Action::Play(_))));
+    assert!(b.low(&st, 5000).is_none());
+    assert!(b.low(&st, 5001).is_some());
+    st.health = 20;
+    assert!(b.low(&st, 5002).is_none());
+    st.health = 1;
+    assert!(b.low(&st, 5003).is_some());
+    st.alive = false;
+    assert!(b.low(&st, 5004).is_none());
+    assert_eq!(b.low_at, None);
+}
+#[test]
+fn spectator_personal_and_match_events() {
+    let mut b = fixture();
+    let mut st = GameState {
+        spectating: true,
+        ..Default::default()
+    };
+    for cue in [Cue::RoundWin, Cue::Mvp, Cue::BombPlanted] {
+        let e = E::Cue { cue };
+        st.team = None;
+        assert!(plays(&b.event(&e, &st, 0)).is_empty());
+        st.team = Some(Team::Ct);
+        assert_eq!(plays(&b.event(&e, &st, 0)).len(), 1);
+    }
+    for e in [kill(), fire(), E::Cue { cue: Cue::Assist }] {
+        assert!(plays(&b.event(&e, &st, 0)).is_empty())
+    }
+    b.s.general.mute_spectating = false;
+    assert_eq!(plays(&b.event(&kill(), &st, 0)).len(), 2);
+}
+#[test]
+fn gain_skip_reasons_and_preview() {
+    let mut b = fixture();
+    b.s.volume.master = 0.5;
+    b.s.volume.kill_sound = 0.25;
+    assert_eq!(plays(&event(&mut b, kill()))[0].gain, 0.125f32.powf(1.6));
+    b.s.kill_sound.on = false;
+    b.s.kill_voice.on = false;
+    assert_eq!(
+        plays(&b.preview(Preview::Kill {
+            streak: 1,
+            headshot: false,
+            weapon: None
+        }))
+        .len(),
+        2
+    );
+    assert!(plays(&b.preview(Preview::Test))[0].path.is_none());
+    b.s.cues.on = false;
+    assert_eq!(
+        plays(&b.preview(Preview::Cue {
+            cue: Cue::Mvp,
+            style: "M".into()
+        }))
+        .len(),
+        1
+    );
+    b.s.volume.kill_voice = 0.;
+    b.s.kill_voice.on = true;
+    let a = event(&mut b, kill());
+    assert!(matches!(a[1], Action::Skip(_, "disabled")));
+    assert!(matches!(a[2], Action::Skip(_, "zero_volume")));
+    b.s.kill_sound.on = true;
+    b.s.kill_sound.style = Some("missing".into());
+    assert!(matches!(
+        event(&mut b, kill())[1],
+        Action::Skip(_, "missing_level")
+    ));
+}
+#[test]
+fn map_only_once_and_preserve_general() {
+    let mut b = fixture();
+    b.s.general.keep_running = false;
+    b.s.map_kits.on = true;
+    b.s.map_kits.maps.insert("de_a".into(), "id".into());
+    for (map, want) in [
+        ("de_a", true),
+        ("de_a", false),
+        ("de_b", false),
+        ("de_a", true),
+    ] {
+        let a = event(&mut b, E::MatchReset { map: map.into() });
+        assert_eq!(
+            a.iter().any(|a| matches!(a,Action::Kit(id) if id=="id")),
+            want
+        );
+        assert!(a.iter().any(|a| matches!(a, Action::Preload)));
+    }
+    let kit = b.kit(Settings::default());
+    assert_eq!(kit.general, b.s.general);
+    assert_eq!(kit.map_kits, b.s.map_kits);
+    assert!(!kit.kill_sound.on);
+}
+
+#[test]
+fn zero_cooldown_and_disabled_cues_never_schedule_busy_ticks() {
+    let mut b = fixture();
+    let st = GameState {
+        alive: true,
+        connected: true,
+        health: 10,
+        ..Default::default()
+    };
+    b.s.cues.low_health_every_ms = 0;
+    assert!(matches!(b.low(&st, 0), Some(Action::Play(_))));
+    assert_eq!(b.low_at, None);
+    b.s.cues.on = false;
+    b.s.cues.low_health_every_ms = 200;
+    assert!(matches!(b.low(&st, 1), Some(Action::Skip(_, "disabled"))));
+    assert_eq!(b.low_at, None);
+}
