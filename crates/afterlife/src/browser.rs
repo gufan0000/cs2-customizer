@@ -325,24 +325,25 @@ impl Backend for Browser {
         let h = self.hwnd;
         self.playing = super::feed::play(&self.profile, job, false);
         let mute = job.mute(true).map_err(|_| Why::Audio);
-        window::hide(job, h)?;
+        let hidden = window::hide(job, h);
         // 一路都没找到，说明它可能待会儿才出声，留着就没人管了
         if mute? == 0 {
             self.close()
         }
-        Ok(())
+        hidden
     }
     fn close(&mut self) {
         self.pending = None;
         self.playing = None;
         if let Some(job) = self.job.take() {
+            // Windows 会按程序记住静音，不还原的话玩家自己的浏览器也没声音。窗口已经没了也要还原
+            let unmute = || job.mute(false);
             unsafe {
                 if window::owned(&job, self.hwnd) {
                     if IsWindowVisible(self.hwnd).as_bool() {
                         let _ = window::hide(&job, self.hwnd);
                     }
-                    // Windows 会按程序记住静音，不还原的话玩家自己的浏览器也没声音
-                    let _ = job.mute(false);
+                    let _ = unmute();
                     if window::owned(&job, self.hwnd)
                         && PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok()
                     {
@@ -352,6 +353,8 @@ impl Backend for Browser {
                             thread::sleep(Duration::from_millis(20))
                         }
                     }
+                } else {
+                    let _ = unmute();
                 }
             }
             self.hwnd = HWND::default();

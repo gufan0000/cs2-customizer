@@ -155,7 +155,7 @@ impl Mix {
         self.mic = mic;
         self.mic_gain = 0.;
     }
-    fn fill(&mut self, out: &mut [f32], channels: usize, rate: u32) -> bool {
+    pub(crate) fn fill(&mut self, out: &mut [f32], channels: usize, rate: u32) -> bool {
         self.blocks += 1;
         if let Some(ring) = &self.mic {
             self.reader.render(ring, out, channels, rate)

@@ -9,7 +9,7 @@ use std::{
     ptr::null,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     thread,
     time::{Duration, Instant},
@@ -69,28 +69,35 @@ pub(super) fn play(profile: &Path, job: &Job, on: bool) -> Option<Adjustment> {
     let (port, path) = endpoint(profile, job)?;
     let cancel = Arc::new(AtomicBool::new(false));
     let guard = Adjustment(cancel.clone());
-    let script = if on {
-        "for(const v of document.querySelectorAll('video,audio'))if(v.fanpai){v.fanpai=false;v.play()}"
+    // 有的网站把播放器嵌在框架里；同源的框架在这里一起管，不同源的另算一个目标
+    let each = if on {
+        "if(v.fanpai){v.fanpai=false;v.play()}"
     } else {
-        "for(const v of document.querySelectorAll('video,audio'))if(!v.paused){v.fanpai=true;v.pause()}"
+        "if(!v.paused){v.fanpai=true;v.pause()}"
     };
-    let run = move || {
-        let mut page = Page::open(port, &path, &cancel)?;
-        for target in page.targets()? {
-            page.attach(&target)?;
-            page.call(
-                "Runtime.evaluate",
-                json!({"expression":script,"userGesture":true}),
-            )?;
+    let script = format!(
+        "(function f(d){{if(!d)return;for(const v of d.querySelectorAll('video,audio')){{{each}}}for(const i of d.querySelectorAll('iframe'))try{{f(i.contentDocument)}}catch{{}}}})(document)"
+    );
+    let run = move |cancel: &Arc<AtomicBool>| {
+        let mut page = Page::open(port, &path, cancel)?;
+        let mut ok = true;
+        for target in page.targets(&["page", "iframe"])? {
+            ok &= page.attach(&target).is_some()
+                && page
+                    .call("Runtime.evaluate", json!({ "expression": script }))
+                    .is_some();
         }
-        Some(())
+        ok.then_some(())
     };
     thread::Builder::new()
         .name("afterlife-play".into())
         .spawn(move || {
+            // 一次只办一件，免得旧的「接着播」晚到，盖掉新的「暂停」
+            static TURN: Mutex<()> = Mutex::new(());
+            let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
             // 整机正忙时可能超时，重复做一遍没有害处
             for _ in 0..4 {
-                if run().is_some() {
+                if cancel.load(Ordering::Acquire) || run(&cancel).is_some() {
                     break;
                 }
                 thread::sleep(Duration::from_millis(200));
@@ -206,12 +213,12 @@ impl Page {
             })
         }
     }
-    fn targets(&mut self) -> Option<Vec<Value>> {
+    fn targets(&mut self, kinds: &[&str]) -> Option<Vec<Value>> {
         let all = self.call("Target.getTargets", json!({}))?;
         let all = all["targetInfos"].as_array()?;
         Some(
             all.iter()
-                .filter(|t| t["type"] == "page")
+                .filter(|t| kinds.iter().any(|k| t["type"] == *k))
                 .cloned()
                 .collect(),
         )
@@ -327,7 +334,7 @@ pub(super) fn landing(url: &str) -> bool {
 
 fn look(port: u16, path: &str, cancel: &Arc<AtomicBool>, slow: bool) -> Option<Seen> {
     let mut page = Page::open(port, path, cancel)?;
-    let targets = page.targets()?;
+    let targets = page.targets(&["page"])?;
     let [target] = &targets[..] else { return None };
     let url = target["url"].as_str()?;
     if !url.starts_with("https://www.douyin.com/") {

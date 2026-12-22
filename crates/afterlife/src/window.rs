@@ -127,7 +127,8 @@ fn transfer(job: &Job, h: HWND, g: HWND, to_game: bool) -> bool {
         let tid = GetCurrentThreadId();
         // 系统只让「刚有过输入」的程序换前台，还会不声不响地拒绝：先发一个不动的鼠标事件，再看真换过去没有。
         for _ in 0..6 {
-            if !game(g) || !owned(job, h) {
+            let now = GetForegroundWindow();
+            if now != from && !now.is_invalid() || !game(g) || !owned(job, h) {
                 return true;
             }
             let still = INPUT {

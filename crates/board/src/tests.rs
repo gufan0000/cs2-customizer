@@ -1,7 +1,16 @@
 use super::*;
 use audio::Source;
-use mix::{Output, Ring};
+use mix::Ring;
 use model::BoardMode;
+
+/// 真的出声那边拿不到锁就让出一小块；测试里要等到锁，不然忙的时候会碰上
+struct Ear(Bus);
+impl Ear {
+    fn fill(&mut self, out: &mut [f32], channels: usize, rate: u32) -> bool {
+        out.fill(0.);
+        self.0.lock().unwrap().fill(out, channels, rate)
+    }
+}
 
 struct Fake(bool, SyncSender<Bus>);
 impl Backend for Fake {
@@ -27,7 +36,7 @@ fn enabled() -> Soundboard {
         ..Default::default()
     }
 }
-fn setup(cable: bool, fail: bool) -> (Board, Receiver<bool>, Output) {
+fn setup(cable: bool, fail: bool) -> (Board, Receiver<bool>, Ear) {
     let (tx, rx) = mpsc::sync_channel(16);
     let (send, recv) = mpsc::sync_channel(1);
     let b = Board::spawn(
@@ -44,7 +53,7 @@ fn setup(cable: bool, fail: bool) -> (Board, Receiver<bool>, Output) {
     )
     .unwrap();
     b.configure(&enabled());
-    (b, rx, Output(recv.recv().unwrap()))
+    (b, rx, Ear(recv.recv().unwrap()))
 }
 fn press(b: &Board, rx: &Receiver<bool>) {
     b.forward(Clip::silence(1000, 10), 1.);
@@ -133,7 +142,7 @@ fn panic_after_press_still_releases() {
 
 #[test]
 fn slots_restart_replace_resample_and_limit() {
-    let mut out = Output(Bus::default());
+    let mut out = Ear(Bus::default());
     let clip = Clip::from_pcm(100, vec![[0.; 2], [0.4; 2], [0.8; 2]]);
     for _ in 0..2 {
         out.0
@@ -157,6 +166,7 @@ fn slots_restart_replace_resample_and_limit() {
     assert!(sample[0] > 0.8 && sample[0] < 1.);
     assert!(!out.fill(&mut [0.; 5999], 1, 100));
     let bus = out.0.clone();
+    let mut out = mix::Output(bus.clone());
     let guard = bus.lock().unwrap();
     assert!(out.fill(&mut sample, 1, 100));
     assert_eq!(sample, [0.]);
@@ -168,7 +178,7 @@ fn mic_fades_and_stays_private_during_tail() {
     for mode in [BoardMode::Auto, BoardMode::Replace, BoardMode::Mix] {
         let ring = Ring::new(1000);
         ring.push(std::iter::repeat_n(0.5, 40));
-        let mut out = Output(Bus::default());
+        let mut out = Ear(Bus::default());
         out.0.lock().unwrap().set_mic(Some(ring));
         let mut samples = [0.; 10];
         out.fill(&mut samples, 1, 1000);
@@ -190,7 +200,7 @@ fn mic_fades_and_stays_private_during_tail() {
 fn independent_clocks_stay_bounded() {
     for adjust in [-1, 1] {
         let ring = Ring::new(44100);
-        let mut out = Output(Bus::default());
+        let mut out = Ear(Bus::default());
         out.0.lock().unwrap().set_mic(Some(ring.clone()));
         for block in 0..3000 {
             let n = 441 + if block % 4 == 0 { adjust } else { 0 };
@@ -217,10 +227,10 @@ fn slot_gain_and_cancelled_decode() {
         ..enabled()
     };
     board.configure(&s);
-    let mut cable = Output(recv.recv().unwrap());
+    let mut cable = Ear(recv.recv().unwrap());
     let done = || Command::Loaded(1, 0, Ok(Clip::from_pcm(100, vec![[0.4; 2]; 5])));
     board.tx.send(done()).unwrap();
-    let mut local = Output(recv.recv_timeout(Duration::from_secs(2)).unwrap());
+    let mut local = Ear(recv.recv_timeout(Duration::from_secs(2)).unwrap());
     let mut buf = [0.; 2];
     cable.fill(&mut buf, 2, 100);
     assert_eq!(buf, [0.05; 2]);
