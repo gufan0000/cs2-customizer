@@ -152,6 +152,41 @@ pub fn copy_legacy(
             regular.push(p);
         }
     }
+    // 声音这些小文件先到位；图标要转格式，慢，放后面
+    let copy = |list: Vec<PathBuf>,
+                n: &mut u64,
+                bytes: &mut u64,
+                progress: &mut dyn FnMut(u64, u64) -> bool|
+     -> io::Result<bool> {
+        for p in list {
+            let rel = p.strip_prefix(old).map_err(|_| invalid())?;
+            let parent = ensure(new, rel.parent().unwrap())?;
+            let target = parent.join(name(&p));
+            if target.try_exists()? {
+                continue;
+            }
+            let temp = tmp.0.join("copy");
+            let len = fs::copy(&p, &temp)?;
+            // 同盘硬链接以原子方式发布完整文件，即便并发写入也不替换已有文件。
+            let result = fs::hard_link(&temp, &target);
+            fs::remove_file(&temp)?;
+            match result {
+                Ok(()) => (),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+            *n += 1;
+            *bytes += len;
+            if !progress(*n, *bytes) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    if !copy(regular, &mut n, &mut bytes, progress)? {
+        return Ok((n, bytes));
+    }
+    let mut broken = vec![];
     for (i, ((_, style), items)) in groups.into_iter().enumerate() {
         let target = ensure(new, Path::new("kill_icons"))?.join(style);
         if target.try_exists()? {
@@ -161,7 +196,7 @@ pub fn copy_legacy(
         fs::create_dir(&dir)?;
         if atlas::convert(&items, &dir).is_err() {
             // 转换失败只保留原件，半套图集随临时目录清理。
-            regular.extend(items.into_iter().map(|(p, _)| p));
+            broken.extend(items.into_iter().map(|(p, _)| p));
             continue;
         }
         let (mut count, mut size) = (0, 0);
@@ -180,29 +215,7 @@ pub fn copy_legacy(
             return Ok((n, bytes));
         }
     }
-    for p in regular {
-        let rel = p.strip_prefix(old).map_err(|_| invalid())?;
-        let parent = ensure(new, rel.parent().unwrap())?;
-        let target = parent.join(name(&p));
-        if target.try_exists()? {
-            continue;
-        }
-        let temp = tmp.0.join("copy");
-        let len = fs::copy(&p, &temp)?;
-        // 同盘硬链接以原子方式发布完整文件，即便并发写入也不替换已有文件。
-        let result = fs::hard_link(&temp, &target);
-        fs::remove_file(&temp)?;
-        match result {
-            Ok(()) => (),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
-        n += 1;
-        bytes += len;
-        if !progress(n, bytes) {
-            break;
-        }
-    }
+    copy(broken, &mut n, &mut bytes, progress)?;
     Ok((n, bytes))
 }
 

@@ -21,7 +21,7 @@ function done() { s.general.onboarded = true; go('home'); kill(5, { who: 'Finn' 
     <ol class="steps3"><li v-for="(t, i) in STEPS" :key="t" :class="{ done: i + 1 < ui.step }" :aria-current="i + 1 === ui.step ? 'step' : undefined">{{ t }}</li></ol>
     <template v-if="ui.step === 1">
       <h1>{{ ui.imported ? '以前的设置都搬过来了' : '先连上 CS2' }}</h1>
-      <p v-if="ui.imported">一共搬了 {{ ui.imported.settings }} 项，声音和图标也还是原来那些。旧版软件和它的文件没有动。<template v-if="ui.imported.notes.length"><br />{{ ui.imported.notes[0] }}<template v-if="ui.imported.notes.length > 1">，另外还有 {{ ui.imported.notes.length - 1 }} 处小调整</template></template></p>
+      <p v-if="ui.imported">一共搬了 {{ ui.imported.settings }} 项，声音和图标正在后台搬，不用等。旧版软件和它的文件没有动。<template v-if="ui.imported.notes.length"><br />{{ ui.imported.notes[0] }}<template v-if="ui.imported.notes.length > 1">，另外还有 {{ ui.imported.notes.length - 1 }} 处小调整</template></template></p>
       <p v-else-if="status.gameDir">软件已经自动找到游戏，需要的文件也会帮你放好。你什么都不用做。</p>
       <p v-else>没有自动找到 CS2。点下面的按钮，选它的安装文件夹。</p>
       <div v-if="status.gameDir" class="found"><b>找到 CS2 了</b><small>位置不对？<button class="lnk" @click="pick">自己选文件夹</button></small></div>

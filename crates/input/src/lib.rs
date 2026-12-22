@@ -293,7 +293,15 @@ impl Drop for Listener {
     }
 }
 
+/// 按下和松开都发出去
 pub fn tap(key: &str) -> io::Result<()> {
+    send(key, &[true, false])
+}
+/// 只按下或只松开。按下之后一定要记得松开
+pub fn press(key: &str, down: bool) -> io::Result<()> {
+    send(key, &[down])
+}
+fn send(key: &str, steps: &[bool]) -> io::Result<()> {
     let key = Key::parse(&key.to_ascii_lowercase())
         .filter(|k| k.mods == 0 && k.vk > 6)
         .ok_or(io::ErrorKind::InvalidInput)?;
@@ -301,27 +309,32 @@ pub fn tap(key: &str) -> io::Result<()> {
         NUM_ENTER | 33..=40 | 45 | 46 | 111 | 144 | 163 | 165 => KEYEVENTF_EXTENDEDKEY,
         _ => Default::default(),
     };
-    let pair = [ext, ext | KEYEVENTF_KEYUP].map(|flags| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: VIRTUAL_KEY(key.vk & 255),
-                dwFlags: flags,
-                dwExtraInfo: TAG as usize,
-                ..Default::default()
+    let all: Vec<INPUT> = steps
+        .iter()
+        .map(|down| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(key.vk & 255),
+                    dwFlags: if *down { ext } else { ext | KEYEVENTF_KEYUP },
+                    dwExtraInfo: TAG as usize,
+                    ..Default::default()
+                },
             },
-        },
-    });
+        })
+        .collect();
     unsafe {
         let size = size_of::<INPUT>() as i32;
-        match SendInput(&pair, size) {
-            2 => Ok(()),
-            1 => {
-                SendInput(&pair[1..], size);
-                Err(io::Error::last_os_error())
-            }
-            _ => Err(io::Error::last_os_error()),
+        let sent = SendInput(&all, size) as usize;
+        if sent == all.len() {
+            return Ok(());
         }
+        let e = io::Error::last_os_error();
+        // 按下了却没松开，补一次
+        if sent > 0 {
+            SendInput(&all[sent..], size);
+        }
+        Err(e)
     }
 }
 #[cfg(test)]

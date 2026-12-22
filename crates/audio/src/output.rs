@@ -60,15 +60,15 @@ impl Pending {
     }
 }
 
-struct Event(HANDLE);
+pub(crate) struct Event(pub(crate) HANDLE);
 // 内核事件可跨线程触发，最后一个持有者退出才关闭。
 unsafe impl Send for Event {}
 unsafe impl Sync for Event {}
 impl Event {
-    fn new() -> Result<Self> {
+    pub(crate) fn new() -> Result<Self> {
         unsafe { CreateEventW(None, false, false, None).map(Self) }
     }
-    fn signal(&self) {
+    pub(crate) fn signal(&self) {
         unsafe {
             let _ = SetEvent(self.0);
         }
@@ -226,10 +226,10 @@ pub(crate) unsafe fn take_string(p: PWSTR) -> Result<String> {
     CoTaskMemFree(Some(p.0.cast()));
     Ok(text?)
 }
-unsafe fn device(en: &IMMDeviceEnumerator) -> Result<IMMDevice> {
+pub(crate) unsafe fn device(en: &IMMDeviceEnumerator) -> Result<IMMDevice> {
     en.GetDefaultAudioEndpoint(eRender, eConsole)
 }
-unsafe fn name(dev: &IMMDevice) -> Result<String> {
+pub(crate) unsafe fn name(dev: &IMMDevice) -> Result<String> {
     let mut v = dev
         .OpenPropertyStore(STGM_READ)?
         .GetValue(&PKEY_Device_FriendlyName)?;
@@ -298,10 +298,9 @@ fn monitor(s: &Arc<Shared>) -> Result<()> {
     Ok(())
 }
 
-unsafe fn open(s: &Shared, id: &str) -> Result<()> {
-    let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-    // 监控线程选定后默认端点还可能再变。绑定同一 ID，避免状态与实际流错位。
-    let dev = en.GetDevice(&windows::core::HSTRING::from(id))?;
+type Prepared = (IAudioClient, IAudioRenderClient, Event, usize, u32);
+/// 按设备自己的格式开一条共享流，事件驱动。`buffer_ms` 空 = 尽量低的延迟
+pub(crate) unsafe fn prepare(dev: &IMMDevice, buffer_ms: Option<u32>) -> Result<Prepared> {
     let out: IAudioClient = dev.Activate(CLSCTX_ALL, None)?;
     let fmt = out.GetMixFormat()?;
     let f = *fmt;
@@ -317,8 +316,17 @@ unsafe fn open(s: &Shared, id: &str) -> Result<()> {
                 && std::ptr::addr_of!((*fmt.cast::<WAVEFORMATEXTENSIBLE>()).SubFormat)
                     .read_unaligned()
                     == GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71)));
-    let init = if ok {
-        let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
+    let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
+    let init = if let (true, Some(ms)) = (ok, buffer_ms) {
+        out.Initialize(
+            AUDCLNT_SHAREMODE_SHARED,
+            flags,
+            i64::from(ms) * 10_000,
+            0,
+            fmt,
+            None,
+        )
+    } else if ok {
         out.cast::<IAudioClient3>()
             .and_then(|v| {
                 let (mut def, mut step, mut min, mut max) = (0, 0, 0, 0);
@@ -334,6 +342,14 @@ unsafe fn open(s: &Shared, id: &str) -> Result<()> {
     let event = Event::new()?;
     out.SetEventHandle(event.0)?;
     let render: IAudioRenderClient = out.GetService()?;
+    Ok((out, render, event, ch, rate))
+}
+
+unsafe fn open(s: &Shared, id: &str) -> Result<()> {
+    let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+    // 监控线程选定后默认端点还可能再变。绑定同一 ID，避免状态与实际流错位。
+    let dev = en.GetDevice(&windows::core::HSTRING::from(id))?;
+    let (out, render, event, ch, rate) = prepare(&dev, None)?;
     let size = out.GetBufferSize()?;
     let mut playback = Playback::new(rate);
     s.connected(name(&dev).inspect_err(|e| s.error(e.clone())).ok(), rate);

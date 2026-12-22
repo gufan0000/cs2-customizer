@@ -5,11 +5,13 @@ mod mix;
 mod output;
 mod profiles;
 mod session;
+mod stream;
 pub use clips::Clips;
 pub use duck::{recover_ducking, Ducker};
 pub use mix::*;
 pub use output::{Audio, AudioStatus};
 pub use profiles::{duck_for, Duck};
+pub use stream::{outputs, Source, Stream};
 
 use std::sync::Arc;
 
@@ -28,6 +30,18 @@ impl Clip {
             rate,
             gain: 1.,
         })
+    }
+    pub fn from_pcm(rate: u32, frames: Vec<[f32; 2]>) -> Arc<Self> {
+        assert!(rate > 0 && !frames.is_empty());
+        Arc::new(Self {
+            frames: frames.into_boxed_slice(),
+            rate,
+            gain: 1.,
+        })
+    }
+    /// 左右声道一对一对的采样
+    pub fn pcm(&self) -> &[[f32; 2]] {
+        &self.frames
     }
     pub fn sample_rate(&self) -> u32 {
         self.rate

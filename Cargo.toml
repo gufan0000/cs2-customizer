@@ -27,3 +27,10 @@ panic = "unwind"
 
 [profile.dev]
 debug = "line-tables-only"
+# 解码图片和声音不优化的话慢几十倍，调试版没法用
+[profile.dev.package."*"]
+opt-level = 2
+[profile.dev.package.library]
+opt-level = 2
+[profile.dev.package.audio]
+opt-level = 2

@@ -1,10 +1,9 @@
 use crate::brain::Sound;
-use audio::{Audio, Clip, Clips, Ducker, Group, Mixer, Play};
+use audio::{Audio, Clip, Clips, Ducker, Group, Play};
 use model::SoundKind as K;
 use std::{
     collections::HashMap,
-    fs,
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
     sync::{mpsc, Arc, Mutex, RwLock},
     thread,
@@ -19,7 +18,6 @@ pub struct Output {
     wake: mpsc::SyncSender<()>,
     clips: Arc<Clips>,
     preview_voice: bool,
-    dir: PathBuf,
 }
 impl Output {
     pub fn start(dir: &Path, silent: bool) -> Self {
@@ -64,7 +62,6 @@ impl Output {
             pending,
             wake,
             clips,
-            dir: dir.to_owned(),
             preview_voice: false,
         }
     }
@@ -102,7 +99,7 @@ impl Output {
     }
     pub fn play(&mut self, s: Sound, preview: bool) -> Result<(), &'static str> {
         let clip = match s.path {
-            None => tone(&self.dir, &self.clips).ok(),
+            None => Some(tone()),
             Some(ref p) if preview => self.clips.get(p).ok(),
             Some(ref p) => self.bank.read().unwrap().get(p).cloned(),
         }
@@ -165,63 +162,18 @@ pub fn waves(clips: &Clips, paths: Vec<Option<PathBuf>>) -> Vec<Vec<u8>> {
 }
 fn peaks(clips: &Clips, p: &Path) -> io::Result<Vec<u8>> {
     let clip = clips.get(p)?;
-    let frames = clip.frames();
-    let mut mixer = Mixer::new(clip.sample_rate());
-    mixer.normalize = false;
-    // Keep samples in the mixer's linear region.
-    mixer.play(Play {
-        clip,
-        group: Group::Preview,
-        gain: 0.01,
-        delay_ms: 0,
-        repeat: Default::default(),
-        fade_in_ms: 0,
-    });
+    let pcm = clip.pcm();
     let mut bins = [0f32; 90];
-    let mut buf = [0.; 2048];
-    for i in (0..frames).step_by(1024) {
-        mixer.render(&mut buf, 2);
-        for (j, pair) in buf.as_chunks::<2>().0.iter().take(frames - i).enumerate() {
-            let b = &mut bins[(i + j) * 90 / frames];
-            *b = b.max(pair[0].abs()).max(pair[1].abs());
-        }
+    for (i, [l, r]) in pcm.iter().enumerate() {
+        let b = &mut bins[i * 90 / pcm.len()];
+        *b = b.max(l.abs()).max(r.abs());
     }
-    let peak = bins.iter().copied().fold(0., f32::max);
-    Ok(bins
-        .map(|v| {
-            if peak == 0. {
-                0
-            } else {
-                (v / peak * 255.).round() as u8
-            }
-        })
-        .to_vec())
+    let peak = bins.iter().copied().fold(f32::MIN_POSITIVE, f32::max);
+    Ok(bins.map(|v| (v / peak * 255.).round() as u8).to_vec())
 }
-// Clip has no public PCM constructor. Feed the decoder a short synthesized WAV.
-fn tone(dir: &Path, clips: &Clips) -> io::Result<Arc<Clip>> {
-    let path = dir.join(format!(".tone-{}.wav", std::process::id()));
-    let mut f = fs::File::create_new(&path)?;
-    let result = (|| {
-        let n = 5760u32;
-        let mut data = b"RIFF".to_vec();
-        data.extend((36 + n * 2).to_le_bytes());
-        data.extend(b"WAVEfmt ");
-        data.extend(16u32.to_le_bytes());
-        data.extend([1, 0, 1, 0]);
-        data.extend(48000u32.to_le_bytes());
-        data.extend(96000u32.to_le_bytes());
-        data.extend([2, 0, 16, 0]);
-        data.extend(b"data");
-        data.extend((n * 2).to_le_bytes());
-        for i in 0..n {
-            let phase = std::f32::consts::PI * i as f32;
-            let y = (phase * 1320. / 48000.).sin() * (phase / n as f32).sin();
-            data.extend(((y * 16000.) as i16).to_le_bytes());
-        }
-        f.write_all(&data)?;
-        drop(f);
-        clips.get(&path)
-    })();
-    let _ = fs::remove_file(path);
-    result
+fn tone() -> Arc<Clip> {
+    let n = 5760;
+    let pi = std::f32::consts::PI;
+    let wave = |i: usize| (pi * i as f32 * 1320. / 48000.).sin() * (pi * i as f32 / n as f32).sin();
+    Clip::from_pcm(48000, (0..n).map(|i| [wave(i) * 0.5; 2]).collect())
 }

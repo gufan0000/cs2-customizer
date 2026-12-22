@@ -57,7 +57,8 @@ fn music(r: &mut Reader, m: &mut Music) {
 }
 fn gain(r: &mut Reader, x: f32) -> f32 {
     if (1.0..=2.).contains(&x) && x > 1. {
-        r.notes.push("音板增益超过上限，已调到最大音量".into());
+        r.notes
+            .push("开麦音板的音量超过了最大值，改成最大了".into());
         1.
     } else {
         x
@@ -111,8 +112,9 @@ fn board(r: &mut Reader, b: &mut Soundboard) {
     // 不能把用户没有选中的声音转发给队友。
     f.cues = special && round;
     if special != round {
-        r.notes
-            .push("回合与特殊音效转发设置不同，已暂停这两类转发".into());
+        r.notes.push(
+            "「让队友听到」里的回合提示音先关了，因为旧版把它分成两个开关，你只开了一个".into(),
+        );
     }
 }
 fn viewmodel(r: &mut Reader, v: &mut Viewmodel) {

@@ -605,6 +605,12 @@ impl Core {
                     .filter(|p| p.is_file());
                 Ok(json!(file.ok_or("没有这张图标")?))
             }
+            Call::Music { .. } | Call::PlaySlot { .. } | Call::TryAfterlife { .. } => {
+                Err("这个功能还没做好".into())
+            }
+            Call::NowPlaying => Ok(Value::Null),
+            Call::ReadSongs { .. } => Ok(json!([])),
+            Call::Board => Ok(json!(BoardStatus::default())),
             Call::Listen => unreachable!(),
         }
     }
@@ -831,10 +837,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         thread::spawn(move || {
             let _guard = IMPORT.lock().unwrap_or_else(|e| e.into_inner());
             let src = old.join("resources");
+            let mut last = Instant::now();
             if library::copy_legacy(
                 if src.is_dir() { &src } else { &old },
                 &roots[0],
-                &mut |_, _| true,
+                &mut |_, _| {
+                    // 搬好一批就先给出来，不用干等全部
+                    if last.elapsed() > Duration::from_secs(2) {
+                        let lib = library::Library::scan(&roots);
+                        let _ = tx.send(Msg::LibraryChanged(Box::new(lib)));
+                        last = Instant::now();
+                    }
+                    true
+                },
             )
             .is_ok()
             {

@@ -26,7 +26,8 @@ impl<'a> Reader<'a> {
         }
     }
     fn bad(&mut self, name: &str) {
-        self.notes.push(format!("{name} 无效，已用默认值"));
+        self.notes
+            .push(format!("{name} 无效，已用默认值"));
     }
     fn get<T: DeserializeOwned>(&mut self, k: &str, d: T) -> T {
         let v = self.value(k);
@@ -110,7 +111,7 @@ impl<'a> Reader<'a> {
 fn upgrade(v: &mut Value, notes: &mut Vec<String>) {
     let version = v.get("config_schema_version").map_or(0, |x| {
         x.as_u64().unwrap_or_else(|| {
-            notes.push("旧设置版本无效，按最早版本读取".into());
+            notes.push("旧设置里没写版本，按最早的版本读的".into());
             0
         })
     });
@@ -167,7 +168,7 @@ const SKIP: &[&str] = &[
 pub fn import_legacy(raw: &Value) -> (Settings, LegacyReport) {
     let mut report = LegacyReport::default();
     let Some(input) = raw.as_object() else {
-        report.notes.push("旧设置格式无效，已用默认值".into());
+        report.notes.push("旧设置文件坏了，只能从头设置".into());
         return (Settings::default(), report);
     };
     let mut data = raw.clone();

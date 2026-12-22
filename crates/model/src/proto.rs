@@ -71,8 +71,82 @@ pub enum Call {
     },
     /// 能用的麦克风名字。回 `Vec<String>`
     Microphones,
+    /// 控制放歌。功能没打开时也能用
+    Music {
+        act: MusicAct,
+    },
+    /// 现在放到哪了。回 `Option<NowPlaying>`；之后变了会推 `Push::Music`
+    NowPlaying,
+    /// 要加进歌单的文件或文件夹。读出歌名、歌手、时长，回 `Vec<Song>`；放不了的不在里面
+    ReadSongs {
+        paths: Vec<String>,
+    },
+    /// 放一下开麦音板的第几个声音，和按了它的键一样
+    PlaySlot {
+        index: u32,
+    },
+    /// 开麦要用的东西齐不齐。回 `BoardStatus`
+    Board,
+    /// 打开或收起短视频窗口，看看放的位置合不合适
+    TryAfterlife {
+        on: bool,
+    },
     /// 界面准备退出整个软件
     Quit,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub enum MusicAct {
+    /// 空 = 接着放；有值 = 放当前歌单里的第几首
+    Play {
+        index: Option<u32>,
+    },
+    Pause,
+    Next,
+    Prev,
+    Seek {
+        ms: u32,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub struct NowPlaying {
+    pub index: u32,
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
+    /// 发出这条消息时放到哪了。界面自己往下数，不每秒推
+    pub at_ms: u32,
+    pub total_ms: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub struct BoardStatus {
+    /// 虚拟声卡（VB-Cable）装了没有，没有它队友听不到
+    pub cable: bool,
+    /// 正在用的麦克风
+    pub microphone: Option<String>,
+    /// 正在往队友那边送声音
+    pub talking: bool,
+}
+
+/// 本人现在的死活，音乐和短视频跟着它走
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Life {
+    Alive,
+    Dead,
+    /// 没在对局里：回了主菜单、关了游戏、很久没数据
+    Away,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
@@ -180,6 +254,9 @@ pub enum Push {
         event: GameEvent,
     },
     LibraryChanged,
+    Music {
+        now: Option<NowPlaying>,
+    },
 }
 
 /// 一个装好的风格
