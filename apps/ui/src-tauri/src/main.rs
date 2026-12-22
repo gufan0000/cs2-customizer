@@ -1,0 +1,205 @@
+//! 设置窗口。自己不管任何功能，只把界面的话转给核心；关窗就整个退出。
+#![windows_subsystem = "windows"]
+
+use std::{
+    fs::OpenOptions,
+    io::{self, BufRead, BufReader, Write},
+    os::windows::process::CommandExt,
+    path::PathBuf,
+    process::Command,
+    thread,
+    time::Duration,
+};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tauri::{
+    http::{header, Response, StatusCode},
+    Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+};
+use windows::{
+    core::{w, HSTRING},
+    Win32::{
+        System::Threading::CREATE_NO_WINDOW,
+        UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+    },
+};
+
+type Pipe = BufReader<std::fs::File>;
+
+fn open(first: &str) -> io::Result<Pipe> {
+    let name = std::env::var(model::PIPE_ENV).map_err(io::Error::other)?;
+    let mut tries = 0;
+    let mut file = loop {
+        match OpenOptions::new().read(true).write(true).open(&name) {
+            Ok(f) => break f,
+            // 核心正在接别的连接（ERROR_PIPE_BUSY）
+            Err(e) if e.raw_os_error() == Some(231) && tries < 100 => {
+                tries += 1;
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    file.write_all(first.as_bytes())?;
+    file.write_all(b"\n")?;
+    Ok(BufReader::new(file))
+}
+
+fn ask(body: &str) -> Result<Value, String> {
+    let gone = |_| "软件的后台没有在运行。关掉这个窗口，重新打开软件".to_string();
+    let mut line = String::new();
+    open(body).map_err(gone)?.read_line(&mut line).map_err(|e| gone(e))?;
+    let mut v: Value = serde_json::from_str(&line).map_err(|e| gone(e.into()))?;
+    match v.get("err").and_then(Value::as_str) {
+        Some(e) => Err(e.into()),
+        None => Ok(v["ok"].take()),
+    }
+}
+
+#[tauri::command(async)]
+fn call(body: String) -> Result<String, String> {
+    // 界面传来的必须是一行认得的命令，别的一律不往核心送
+    let call: model::Call = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    ask(&serde_json::to_string(&call).map_err(|e| e.to_string())?).map(|v| v.to_string())
+}
+
+#[tauri::command(async)]
+fn choose(window: WebviewWindow, folder: bool) -> Vec<PathBuf> {
+    let d = rfd::FileDialog::new().set_parent(&window);
+    if folder {
+        d.pick_folder().into_iter().collect()
+    } else {
+        d.pick_files().unwrap_or_default()
+    }
+}
+
+#[tauri::command]
+fn open_url(url: String) {
+    if url.starts_with("https://") || url.starts_with("http://") {
+        unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(url), None, None, SW_SHOWNORMAL) };
+    }
+}
+
+/// `fan://localhost/icon/<风格>/<文件>`：击杀图标素材。文件在哪由核心说了算
+fn asset(path: &str) -> Option<(Vec<u8>, &'static str)> {
+    let mut parts = path.trim_start_matches('/').splitn(3, '/');
+    if parts.next() != Some("icon") {
+        return None;
+    }
+    let (style, name) = (unescape(parts.next()?)?, unescape(parts.next()?)?);
+    let mime = match name.rsplit_once('.')?.1 {
+        "png" => "image/png",
+        "json" => "application/json",
+        _ => return None,
+    };
+    let v = ask(&serde_json::to_string(&model::Call::IconFile { style, name }).ok()?).ok()?;
+    Some((std::fs::read(v.as_str()?).ok()?, mime))
+}
+fn unescape(s: &str) -> Option<String> {
+    let (b, mut out, mut i) = (s.as_bytes(), vec![], 0);
+    while i < b.len() {
+        if b[i] == b'%' {
+            out.push(u8::from_str_radix(s.get(i + 1..i + 3)?, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Size {
+    w: f64,
+    h: f64,
+    max: bool,
+}
+fn data_dir() -> PathBuf {
+    std::env::var_os("FANPAI_DATA_DIR")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("FanPai")))
+        .unwrap_or_else(std::env::temp_dir)
+}
+fn save_size(w: &tauri::Window) -> Option<()> {
+    let max = w.is_maximized().ok()?;
+    let file = data_dir().join("window.json");
+    let scale = w.scale_factor().ok()?;
+    let mut s = w.inner_size().ok()?.to_logical::<f64>(scale);
+    if max {
+        // 最大化时别把铺满的尺寸当成平时的尺寸
+        if let Some(old) = load_size() {
+            s = (old.w, old.h).into();
+        }
+    }
+    std::fs::write(file, serde_json::to_vec(&Size { w: s.width, h: s.height, max }).ok()?).ok()
+}
+fn load_size() -> Option<Size> {
+    serde_json::from_slice(&std::fs::read(data_dir().join("window.json")).ok()?).ok()
+}
+
+fn main() {
+    if std::env::var_os(model::PIPE_ENV).is_none() {
+        // 直接点开的：叫醒核心，由它来开窗
+        if let Ok(me) = std::env::current_exe() {
+            let _ = Command::new(me.with_file_name("fanpai-core.exe")).creation_flags(CREATE_NO_WINDOW.0).spawn();
+        }
+        return;
+    }
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![call, choose, open_url])
+        .register_asynchronous_uri_scheme_protocol("fan", |_, req, reply| {
+            let path = req.uri().path().to_owned();
+            thread::spawn(move || {
+                let r = Response::builder().header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
+                reply.respond(match asset(&path) {
+                    Some((body, mime)) => r.header(header::CONTENT_TYPE, mime).body(body),
+                    None => r.status(StatusCode::NOT_FOUND).body(vec![]),
+                }.unwrap_or_default());
+            });
+        })
+        .setup(|app| {
+            let size = load_size().unwrap_or(Size { w: 1280., h: 820., max: false });
+            let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
+                .title("帆派助手")
+                .inner_size(size.w.max(760.), size.h.max(560.))
+                .min_inner_size(760., 560.)
+                .center()
+                .decorations(false)
+                .shadow(true)
+                .background_color(tauri::window::Color(10, 9, 12, 255))
+                .data_directory(data_dir().join("webview"))
+                .maximized(size.max)
+                .build()?;
+            let handle = app.handle().clone();
+            let _ = thread::Builder::new().name("push".into()).spawn(move || {
+                if let Ok(pipe) = open(r#"{"cmd":"listen"}"#) {
+                    for line in pipe.lines().map_while(Result::ok) {
+                        // 核心要这个窗口露面：用户又点了一次图标
+                        if line == r#"{"type":"show"}"# {
+                            let _ = win.unminimize();
+                            let _ = win.set_focus();
+                        } else {
+                            let _ = handle.emit("push", line);
+                        }
+                    }
+                }
+                // 核心没了，这个窗口也没有用了
+                handle.exit(0);
+            });
+            Ok(())
+        })
+        .on_window_event(|w, e| {
+            if let WindowEvent::CloseRequested { .. } = e {
+                save_size(w);
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("界面启动失败")
+        .run(|app, e| {
+            if let tauri::RunEvent::WindowEvent { event: WindowEvent::Destroyed, .. } = e {
+                app.exit(0);
+            }
+        });
+}

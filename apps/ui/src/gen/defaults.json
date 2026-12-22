@@ -1,0 +1,293 @@
+{
+  "hudRule": {
+    "alt": null,
+    "color": 8,
+    "effect": "solid",
+    "flashMs": 200,
+    "holdMs": 3000,
+    "on": true,
+    "when": "death"
+  },
+  "settings": {
+    "afterlife": {
+      "browser": null,
+      "delayMs": 800,
+      "height": 0.8199999928474426,
+      "maxPerMatch": 0,
+      "maxStayMs": 180000,
+      "mobile": true,
+      "modes": [
+        "deathmatch",
+        "casual"
+      ],
+      "on": false,
+      "platform": "douyin",
+      "side": "right",
+      "url": null
+    },
+    "crosshair": {
+      "color": "#5dff8f",
+      "custom": [],
+      "dot": false,
+      "gap": 4.0,
+      "motion": "none",
+      "on": false,
+      "onKill": "xOverlay",
+      "opacity": 1.0,
+      "outline": 1.0,
+      "reset": false,
+      "resetKey": "mouse1",
+      "resetSecond": false,
+      "resetSecondKey": "mouse2",
+      "shape": "cross",
+      "size": 9.0,
+      "thickness": 2.0
+    },
+    "cues": {
+      "death": null,
+      "grenades": {},
+      "lowHealthBelow": 20,
+      "lowHealthEveryMs": 5000,
+      "on": false,
+      "styles": {}
+    },
+    "effects": {
+      "durationMs": 420,
+      "headshotBoost": 1.25,
+      "on": false,
+      "play": "streak",
+      "preset": "impactSparks",
+      "strength": 1.0,
+      "width": 0.10000000149011612
+    },
+    "flash": {
+      "color": "#43e8ff",
+      "fadeIn": false,
+      "fadeMs": 1400,
+      "fadeOut": true,
+      "image": null,
+      "imageOpacity": 0.4000000059604645,
+      "imageRect": [
+        0.20000000298023224,
+        0.20000000298023224,
+        0.44999998807907104,
+        0.44999998807907104
+      ],
+      "imageRotation": "random",
+      "on": false,
+      "opacity": 0.6000000238418579,
+      "sound": false,
+      "soundRotation": "sequence",
+      "soundStop": false,
+      "soundStyle": null,
+      "soundVolume": 0.6000000238418579,
+      "style": "standard"
+    },
+    "general": {
+      "autostart": false,
+      "bigText": false,
+      "calmUi": false,
+      "debugLog": false,
+      "gameDir": null,
+      "gsiPort": 3000,
+      "keepRunning": true,
+      "mode": "match",
+      "muteSpectating": true,
+      "onboarded": false,
+      "osd": true,
+      "osdCorner": "bottomRight",
+      "steamId": null
+    },
+    "gunSound": {
+      "duck": true,
+      "duckAttackMs": 0,
+      "duckReleaseMs": 120,
+      "duckTo": 0.18000000715255737,
+      "on": false,
+      "perWeapon": {},
+      "perWeaponDuck": {},
+      "style": null
+    },
+    "hud": {
+      "base": 0,
+      "keys": {},
+      "lowHealthBelow": 20,
+      "on": false,
+      "refreshKey": "w",
+      "rules": [
+        {
+          "alt": null,
+          "color": 8,
+          "effect": "solid",
+          "flashMs": 200,
+          "holdMs": 3000,
+          "on": true,
+          "when": "kill"
+        },
+        {
+          "alt": null,
+          "color": 7,
+          "effect": "solid",
+          "flashMs": 200,
+          "holdMs": 3000,
+          "on": true,
+          "when": "headshotKill"
+        },
+        {
+          "alt": null,
+          "color": 8,
+          "effect": "solid",
+          "flashMs": 200,
+          "holdMs": 4000,
+          "on": true,
+          "when": "multiKill"
+        },
+        {
+          "alt": null,
+          "color": 5,
+          "effect": "solid",
+          "flashMs": 200,
+          "holdMs": 5000,
+          "on": true,
+          "when": "death"
+        },
+        {
+          "alt": 1,
+          "color": 5,
+          "effect": "blink",
+          "flashMs": 200,
+          "holdMs": 3000,
+          "on": true,
+          "when": "lowHealth"
+        }
+      ],
+      "rulesOn": true
+    },
+    "killIcon": {
+      "fade": true,
+      "headshot": true,
+      "hidden": [],
+      "look": {
+        "fps": null,
+        "opacity": 1.0,
+        "scale": 1.0,
+        "x": 0.0,
+        "y": 130.0
+      },
+      "on": false,
+      "perStyle": {},
+      "style": null
+    },
+    "killSound": {
+      "headshot": true,
+      "on": false,
+      "perWeapon": {},
+      "style": null
+    },
+    "killVoice": {
+      "on": false,
+      "perWeapon": {},
+      "style": null
+    },
+    "magnifier": {
+      "baseSens": 1.0,
+      "key": "mouse2",
+      "offset": [
+        0.0,
+        0.0
+      ],
+      "on": false,
+      "perWeaponZoom": {},
+      "secondKey": null,
+      "sensScale": 0.8199999928474426,
+      "sensSync": false,
+      "syncKey": "SCROLLLOCK",
+      "trigger": "hold",
+      "weapons": [],
+      "zoom": 2.0
+    },
+    "mapKits": {
+      "maps": {},
+      "on": false
+    },
+    "music": {
+      "current": null,
+      "deathVolume": null,
+      "fade": true,
+      "fadeInMs": 500,
+      "fadeOutMs": 500,
+      "on": false,
+      "onDeath": "play",
+      "onRevive": "lower",
+      "order": "sequence",
+      "playlists": [],
+      "reviveVolume": 0.4000000059604645,
+      "showBar": true,
+      "volume": 0.5
+    },
+    "reloadSound": {
+      "on": false,
+      "perWeapon": {},
+      "style": null
+    },
+    "soundboard": {
+      "forward": {
+        "cues": false,
+        "death": false,
+        "gunSound": false,
+        "killSound": true,
+        "killVoice": false,
+        "on": false,
+        "reloadSound": false,
+        "switchSound": false
+      },
+      "hearSelf": true,
+      "microphone": null,
+      "mode": "replace",
+      "on": false,
+      "ptt": true,
+      "pttKey": "v",
+      "pttReleaseMs": 500,
+      "slots": [],
+      "stopKey": "F8",
+      "volume": 0.6499999761581421
+    },
+    "switchSound": {
+      "on": false,
+      "perWeapon": {},
+      "style": null
+    },
+    "utility": {
+      "key": "=",
+      "menuOpacity": 0.800000011920929,
+      "on": false,
+      "opacity": 0.8999999761581421,
+      "scale": 1.0,
+      "showMs": 10000,
+      "sort": "frequency",
+      "trigger": "toggle",
+      "x": 0.0,
+      "y": 0.0
+    },
+    "version": 1,
+    "viewmodel": {
+      "auto": false,
+      "autoEveryMs": 3000,
+      "autoKey": null,
+      "cycleKey": null,
+      "on": false,
+      "presets": []
+    },
+    "volume": {
+      "cues": 1.0,
+      "death": 1.0,
+      "gunSound": 1.0,
+      "killSound": 1.0,
+      "killVoice": 1.0,
+      "master": 1.0,
+      "normalize": true,
+      "reloadSound": 1.0,
+      "switchSound": 1.0
+    }
+  }
+}

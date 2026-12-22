@@ -1,11 +1,14 @@
 //! 核心和界面之间的约定。走命名管道，一行一个 JSON。
-//! 界面发 `{"id":1,"call":{...Call}}`，核心回 `{"id":1,"ok":...}` 或 `{"id":1,"err":"给人看的话"}`；
-//! 核心主动推 `{"push":{...Push}}`。
+//! 每问一句开一条连接：界面写一行 `Call`，核心回一行 `{"ok":…}` 或 `{"err":"给人看的话"}` 就关掉。
+//! 收推送另开一条：第一行写 `{"cmd":"listen"}`，之后核心每有事就写一行 `Push`；这条断开就是界面关了。
 use crate::{event::*, settings::Settings};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+/// 实际名字后面还要加登录会话号，见 `pipe_name`
 pub const PIPE_NAME: &str = r"\\.\pipe\fanpai-core";
+/// 核心启动界面时通过这个环境变量把管道全名交过去
+pub const PIPE_ENV: &str = "FANPAI_PIPE";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -13,6 +16,10 @@ pub const PIPE_NAME: &str = r"\\.\pipe\fanpai-core";
 pub enum Call {
     /// 回 `Hello`，之后开始收推送
     Hello,
+    /// 这条连接改成只收推送，见文件开头
+    Listen,
+    /// 击杀图标素材里的一个文件（`1.png`、`3hs.json`）在哪。回 `String` 路径
+    IconFile { style: String, name: String },
     /// 整份替换。界面自己算好新的一份发过来；`base` 对不上核心现在的版本号就拒绝，界面重取再改
     SetSettings {
         base: u32,
@@ -23,6 +30,12 @@ pub enum Call {
         what: Preview,
     },
     StopPreview,
+    /// 一个风格各档连杀的响度曲线，界面画波形用。回 `Vec<Vec<u8>>`，每档 90 个点，0～255
+    Peaks {
+        kind: SoundKind,
+        style: String,
+        weapon: Option<String>,
+    },
     /// 回 `Library`
     Library,
     /// 拖进来的文件或文件夹。回 `ImportReport`
@@ -44,6 +57,17 @@ pub enum Call {
     RepairGame,
     /// 最近发生的事和有没有出声。回 `Vec<LogLine>`
     Recent,
+    /// 只看不改。回 `Crosshair`；`on` 和快速回正照现在的设置
+    ReadCrosshair {
+        code: String,
+    },
+    /// 把现在的准心变成 CS2 分享码。回 `String`
+    ShareCrosshair,
+    DeleteSnapshot {
+        id: String,
+    },
+    /// 能用的麦克风名字。回 `Vec<String>`
+    Microphones,
     /// 界面准备退出整个软件
     Quit,
 }

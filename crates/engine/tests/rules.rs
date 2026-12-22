@@ -1,0 +1,517 @@
+use engine::{Engine, EngineConfig};
+use model::{Cue, GameEvent as E, GameMode, Team};
+use serde_json::{json, Value};
+
+fn frame() -> Value {
+    json!({"provider":{"steamid":"me"},"map":{"name":"test","phase":"live","round":1},
+        "round":{"phase":"live"},"player":{"steamid":"me","team":"T",
+        "state":{"health":100,"armor":50,"round_kills":0,"round_killhs":0},
+        "match_stats":{"mvps":2,"assists":3}}})
+}
+fn gun(p: &mut Value, name: &str, clip: u32) {
+    p["player"]["weapons"] =
+        json!({"a":{"name":format!("weapon_{name}"),"ammo_clip":clip,"state":"active"}});
+}
+fn kills(p: &mut Value, n: u32, hs: u32) {
+    p["player"]["state"]["round_kills"] = json!(n);
+    p["player"]["state"]["round_killhs"] = json!(hs);
+}
+fn hp(p: &mut Value, n: u32) {
+    p["player"]["state"]["health"] = json!(n);
+}
+fn send(e: &mut Engine, t: u64, p: &Value) -> Vec<E> {
+    let mut out = vec![];
+    e.packet(t, t, p, &mut out);
+    out
+}
+fn tick(e: &mut Engine, t: u64) -> Vec<E> {
+    let mut out = vec![];
+    e.tick(t, &mut out);
+    out
+}
+fn cue(cue: Cue) -> E {
+    E::Cue { cue }
+}
+fn kill(streak: u32, headshot: bool, w: &str) -> E {
+    E::Kill {
+        streak,
+        headshot,
+        weapon: (!w.is_empty()).then(|| w.into()),
+    }
+}
+fn shot(count: u32, burst: bool) -> E {
+    E::Shot {
+        weapon: "ak47".into(),
+        count,
+        burst,
+    }
+}
+fn start() -> (Engine, Value) {
+    let mut p = frame();
+    gun(&mut p, "ak47", 30);
+    let mut e = Engine::default();
+    send(&mut e, 0, &p);
+    (e, p)
+}
+
+#[test]
+fn r01_r02_r06_identity() {
+    let mut e = Engine::new(EngineConfig {
+        steam_id: Some("other".into()),
+        ..Default::default()
+    });
+    let mut p = frame();
+    p["player"]["steamid"] = json!("other");
+    assert!(send(&mut e, 0, &p).contains(&E::Spectating { on: true }));
+    assert_eq!(e.self_id(), Some("me"));
+    assert_eq!(e.state().team, None);
+    p["player"]["steamid"] = json!("me");
+    gun(&mut p, "ak47", 30);
+    send(&mut e, 1, &p);
+    p["player"]["steamid"] = json!("other");
+    gun(&mut p, "awp", 2);
+    hp(&mut p, 0);
+    kills(&mut p, 2, 1);
+    assert_eq!(send(&mut e, 2, &p), [E::Spectating { on: true }]);
+    assert_eq!(e.state().health, 100);
+    assert_eq!(e.state().weapon.as_deref(), Some("ak47"));
+    p["player"]["steamid"] = json!("third");
+    assert!(send(&mut e, 3, &p).is_empty());
+    let mut p = frame();
+    p["provider"] = Value::Null;
+    let mut e = Engine::new(EngineConfig {
+        steam_id: Some("me".into()),
+        ..Default::default()
+    });
+    send(&mut e, 0, &p);
+    assert!(e.state().alive);
+    assert_eq!(e.self_id(), None);
+}
+
+#[test]
+fn r03_r04_r05_observer_and_own_stats() {
+    let mut p = frame();
+    p["allplayers"] = json!({"slot":{"steamid":"me","match_stats":{"mvps":5}}});
+    let mut e = Engine::default();
+    assert!(!send(&mut e, 0, &p)
+        .iter()
+        .any(|x| matches!(x, E::Cue { .. })));
+    p["player"]["match_stats"] = json!({"mvps":7,"assists":4});
+    assert_eq!(send(&mut e, 1, &p), [cue(Cue::Assist)]);
+    hp(&mut p, 0);
+    send(&mut e, 2, &p);
+    p["player"]["steamid"] = json!("other");
+    p["player"]["team"] = json!("CT");
+    hp(&mut p, 100);
+    let mut viewer = Engine::default();
+    send(&mut viewer, 3, &p);
+    p["allplayers"] = json!({"me":{"match_stats":{"mvps":6,"assists":5}}});
+    p["round"] = json!({"phase":"over","win_team":"T","bomb":"defused"});
+    let out = send(&mut e, 4, &p);
+    for c in [Cue::RoundWin, Cue::Mvp, Cue::Assist, Cue::BombDefused] {
+        assert!(out.contains(&cue(c)));
+    }
+    assert!(!e.state().alive && e.state().spectating);
+    assert_eq!(e.state().team, Some(Team::T));
+    assert_eq!(send(&mut viewer, 4, &p), [cue(Cue::BombDefused)]);
+    assert!(viewer.state().spectating && viewer.state().team.is_none());
+}
+
+#[test]
+fn r07_match_boundaries() {
+    let (mut e, mut p) = start();
+    p["map"]["name"] = json!("new");
+    p["player"]["team"] = json!("CT");
+    p["player"]["match_stats"]["mvps"] = json!(8);
+    assert_eq!(
+        send(&mut e, 10, &p),
+        [
+            E::MatchReset { map: "new".into() },
+            E::TeamChanged {
+                team: Some(Team::Ct)
+            }
+        ]
+    );
+    p["map"]["phase"] = json!("gameover");
+    assert_eq!(send(&mut e, 20, &p), [cue(Cue::MatchEnd)]);
+    p["map"]["phase"] = json!("live");
+    assert!(send(&mut e, 30, &p)
+        .iter()
+        .any(|x| matches!(x, E::MatchReset { .. })));
+    assert_eq!(tick(&mut e, 30030), [E::Connected { on: false }]);
+    assert_eq!(e.next_tick(), None);
+    assert!(send(&mut e, 30031, &p).contains(&E::Connected { on: true }));
+    assert_eq!(
+        send(&mut e, 30032, &json!({"provider":{"steamid":"me"}})),
+        [E::MatchReset { map: String::new() }]
+    );
+}
+
+#[test]
+fn r08_warmup_restart_and_final_kill() {
+    let mut e = Engine::default();
+    let mut p = frame();
+    p["map"]["phase"] = json!("warmup");
+    kills(&mut p, 4, 0);
+    send(&mut e, 0, &p);
+    p["map"]["phase"] = json!("live");
+    kills(&mut p, 0, 0);
+    let out = send(&mut e, 1, &p);
+    assert!(out.contains(&E::RoundReset) && out.contains(&cue(Cue::MatchStart)));
+    kills(&mut p, 1, 0);
+    assert_eq!(send(&mut e, 2, &p), [kill(1, false, "")]);
+    kills(&mut p, 0, 0);
+    assert_eq!(send(&mut e, 3, &p), [E::RoundReset]);
+    kills(&mut p, 1, 0);
+    send(&mut e, 4, &p);
+    p["map"]["round"] = json!(2);
+    p["round"]["phase"] = json!("over");
+    kills(&mut p, 2, 0);
+    assert_eq!(send(&mut e, 5, &p), [kill(2, false, "")]);
+    p["round"]["phase"] = json!("freezetime");
+    assert_eq!(send(&mut e, 6, &p), [E::RoundReset, cue(Cue::RoundStart)]);
+}
+
+#[test]
+fn r09_missing_zero() {
+    for (n, timeout) in [(4, false), (1, false), (4, true)] {
+        let mut e = Engine::default();
+        let mut p = frame();
+        kills(&mut p, 3, 0);
+        send(&mut e, 0, &p);
+        p["map"]["round"] = json!(2);
+        assert_eq!(send(&mut e, 1, &p), [E::RoundReset]);
+        assert_eq!(e.next_tick(), Some(15001));
+        if timeout {
+            assert!(tick(&mut e, 15001).is_empty());
+            assert_eq!(e.next_tick(), Some(30001));
+        }
+        kills(&mut p, n, 0);
+        assert_eq!(
+            send(&mut e, if timeout { 15002 } else { 2 }, &p),
+            [kill(1, false, "")]
+        );
+    }
+}
+
+#[test]
+fn r10_respawn_and_configure() {
+    let (mut e, mut p) = start();
+    kills(&mut p, 2, 0);
+    send(&mut e, 1, &p);
+    e.configure(EngineConfig {
+        mode: GameMode::Deathmatch,
+        steam_id: None,
+    });
+    hp(&mut p, 0);
+    send(&mut e, 2, &p);
+    hp(&mut p, 100);
+    assert!(send(&mut e, 3, &p).contains(&E::Respawn));
+    assert_eq!(e.state().streak, 0);
+    kills(&mut p, 3, 0);
+    assert_eq!(send(&mut e, 4, &p), [kill(1, false, "ak47")]);
+    e.configure(EngineConfig::default());
+    assert_eq!(e.state().streak, 3);
+}
+
+#[test]
+fn r13_r19_independent_multi_kills() {
+    let mut e = Engine::default();
+    let mut p = frame();
+    send(&mut e, 0, &p);
+    kills(&mut p, 2, 1);
+    assert_eq!(
+        send(&mut e, 1, &p),
+        [kill(1, false, ""), kill(2, false, "")]
+    );
+    kills(&mut p, 4, 3);
+    assert_eq!(send(&mut e, 2, &p), [kill(3, true, ""), kill(4, true, "")]);
+    kills(&mut p, 5, 4);
+    assert_eq!(send(&mut e, 3, &p), [kill(5, true, "")]);
+}
+
+#[test]
+fn r14_r18_fire_then_knife() {
+    let mut e = Engine::default();
+    let mut p = frame();
+    gun(&mut p, "awp", 5);
+    send(&mut e, 0, &p);
+    gun(&mut p, "knife_karambit", 0);
+    p["player"]["weapons"]["b"] = json!({"state":"holstered","name":"weapon_awp","ammo_clip":4});
+    kills(&mut p, 1, 0);
+    assert_eq!(send(&mut e, 100, &p), [kill(1, false, "awp")]);
+    tick(&mut e, 150);
+    kills(&mut p, 2, 0);
+    assert_eq!(send(&mut e, 200, &p), [kill(2, false, "awp")]);
+    kills(&mut p, 3, 0);
+    assert_eq!(send(&mut e, 1500, &p), [kill(3, false, "knife")]);
+}
+
+#[test]
+fn r15_r16_bomb_window() {
+    for mode in [GameMode::Match, GameMode::Deathmatch] {
+        let (mut e, mut p) = start();
+        e.configure(EngineConfig {
+            mode,
+            steam_id: None,
+        });
+        p["round"]["bomb"] = json!("planted");
+        kills(&mut p, 1, 0);
+        assert_eq!(send(&mut e, 1, &p), [cue(Cue::BombPlanted)]);
+        p["round"]["bomb"] = json!("exploded");
+        kills(&mut p, 2, 0);
+        assert_eq!(send(&mut e, 50, &p), [cue(Cue::BombExploded)]);
+        kills(&mut p, 3, 0);
+        gun(&mut p, "ak47", 29);
+        assert_eq!(
+            send(&mut e, 100, &p),
+            [shot(1, false), kill(1, false, "ak47")]
+        );
+        kills(&mut p, 4, 0);
+        assert!(send(&mut e, 1050, &p).is_empty());
+        kills(&mut p, 5, 0);
+        assert_eq!(send(&mut e, 1051, &p), [kill(2, false, "ak47")]);
+    }
+}
+#[test]
+fn r16_deferred_credit() {
+    let (mut e, mut p) = start();
+    p["bomb"] = json!({"state":"planted"});
+    kills(&mut p, 1, 0);
+    send(&mut e, 1, &p);
+    assert_eq!(e.next_tick(), Some(101));
+    assert_eq!(tick(&mut e, 101), [kill(1, false, "ak47")]);
+}
+
+#[test]
+fn r17_r24_throw_windows_and_death() {
+    for (w, window) in [
+        ("hegrenade", 5000),
+        ("molotov", 10000),
+        ("incgrenade", 10000),
+    ] {
+        let mut e = Engine::default();
+        let mut p = frame();
+        gun(&mut p, w, 0);
+        send(&mut e, 0, &p);
+        gun(&mut p, "ak47", 30);
+        assert_eq!(send(&mut e, 1, &p), [E::GrenadeThrown { weapon: w.into() }]);
+        tick(&mut e, 51);
+        kills(&mut p, 1, 0);
+        assert_eq!(send(&mut e, window + 1, &p), [kill(1, false, w)]);
+        kills(&mut p, 2, 0);
+        assert_eq!(send(&mut e, window + 2, &p), [kill(2, false, "ak47")]);
+    }
+    let mut e = Engine::default();
+    let mut p = frame();
+    gun(&mut p, "flashbang", 0);
+    p["player"]["weapons"]["a"]["ammo_reserve"] = json!(2);
+    send(&mut e, 0, &p);
+    p["player"]["weapons"]["a"]["ammo_reserve"] = json!(1);
+    assert_eq!(
+        send(&mut e, 1, &p),
+        [E::GrenadeThrown {
+            weapon: "flashbang".into()
+        }]
+    );
+    hp(&mut p, 0);
+    gun(&mut p, "ak47", 30);
+    assert!(!send(&mut e, 2, &p)
+        .iter()
+        .any(|x| matches!(x, E::GrenadeThrown { .. })));
+}
+#[test]
+fn r21_health_before_cooldown() {
+    let (mut e, mut p) = start();
+    hp(&mut p, 5);
+    assert_eq!(
+        send(&mut e, 1, &p),
+        [E::HealthChanged {
+            health: 5,
+            armor: 50
+        }]
+    );
+    hp(&mut p, 0);
+    assert!(send(&mut e, 2, &p).contains(&E::Death));
+    hp(&mut p, 100);
+    send(&mut e, 3, &p);
+    hp(&mut p, 0);
+    assert_eq!(
+        send(&mut e, 4, &p),
+        [E::HealthChanged {
+            health: 0,
+            armor: 50
+        }]
+    );
+    assert!(send(&mut e, 6000, &p).is_empty());
+    p["player"]["state"]["armor"] = json!(0);
+    assert_eq!(
+        send(&mut e, 6001, &p),
+        [E::HealthChanged {
+            health: 0,
+            armor: 0
+        }]
+    );
+}
+
+#[test]
+fn r22_r23_phase_reload_and_fast_switch() {
+    let (mut e, mut p) = start();
+    gun(&mut p, "awp", 2);
+    p["round"]["phase"] = json!("over");
+    assert!(send(&mut e, 1, &p).is_empty());
+    assert!(tick(&mut e, 100).is_empty());
+    p["player"]["weapons"]["a"]["state"] = json!("reloading");
+    assert_eq!(
+        send(&mut e, 101, &p),
+        [E::ReloadStarted {
+            weapon: "awp".into()
+        }]
+    );
+    gun(&mut p, "awp", 5);
+    assert_eq!(send(&mut e, 102, &p), [E::ReloadEnded { finished: true }]);
+    p["player"]["weapons"]["a"]["state"] = json!("reloading");
+    send(&mut e, 103, &p);
+    gun(&mut p, "ak47", 30);
+    assert_eq!(send(&mut e, 110, &p), [E::ReloadEnded { finished: false }]);
+    gun(&mut p, "usp_silencer", 12);
+    send(&mut e, 130, &p);
+    assert!(tick(&mut e, 160).is_empty());
+    assert_eq!(
+        tick(&mut e, 180),
+        [E::WeaponSwitched {
+            weapon: "usp".into(),
+            class: model::WeaponClass::Pistol
+        }]
+    );
+}
+
+#[test]
+fn r25_r27_ammo_baselines() {
+    let (mut e, mut p) = start();
+    for clip in [Value::Null, json!(26), json!(30), json!(26)] {
+        p["player"]["weapons"]["a"]["ammo_clip"] = clip;
+        assert!(send(&mut e, 1, &p).is_empty());
+    }
+    gun(&mut p, "ak47", 23);
+    assert_eq!(send(&mut e, 2, &p), [shot(3, false)]);
+    gun(&mut p, "glock", 5);
+    assert!(send(&mut e, 3, &p).is_empty());
+}
+
+#[test]
+fn r26_period_and_cap() {
+    for (w, gate) in [("ak47", 50), ("awp", 60), ("negev", 38)] {
+        let mut e = Engine::default();
+        let mut p = frame();
+        gun(&mut p, w, 5);
+        send(&mut e, 0, &p);
+        gun(&mut p, w, 4);
+        assert_eq!(
+            send(&mut e, 1, &p),
+            [E::Shot {
+                weapon: w.into(),
+                count: 1,
+                burst: false
+            }]
+        );
+        gun(&mut p, w, 3);
+        assert!(send(&mut e, gate, &p).is_empty());
+        gun(&mut p, w, 2);
+        assert_eq!(
+            send(&mut e, gate + 1, &p),
+            [E::Shot {
+                weapon: w.into(),
+                count: 1,
+                burst: true
+            }]
+        );
+    }
+}
+
+#[test]
+fn r28_stale_updates_ledger() {
+    let (mut e, mut p) = start();
+    gun(&mut p, "ak47", 27);
+    let mut out = vec![];
+    e.packet(1, 502, &p, &mut out);
+    assert!(out.is_empty());
+    gun(&mut p, "ak47", 26);
+    e.packet(502, 1002, &p, &mut out);
+    assert_eq!(out, [shot(1, false)]);
+    assert!(tick(&mut e, 1100).is_empty());
+}
+
+#[test]
+fn r38_flash_edges() {
+    let (mut e, mut p) = start();
+    for (i, n) in [1, 0, 255].into_iter().enumerate() {
+        p["player"]["state"]["flashed"] = json!(n);
+        assert_eq!(send(&mut e, i as u64, &p), [E::Flashed { amount: n }]);
+        assert!(send(&mut e, i as u64, &p).is_empty());
+    }
+    hp(&mut p, 0);
+    assert!(send(&mut e, 3, &p).contains(&E::Flashed { amount: 0 }));
+    hp(&mut p, 100);
+    send(&mut e, 4, &p);
+    p["map"]["round"] = json!(2);
+    assert_eq!(
+        send(&mut e, 5, &p),
+        [E::Flashed { amount: 0 }, E::RoundReset]
+    );
+}
+
+#[test]
+fn r09_r10_same_count_after_missed_zero() {
+    let mut e = Engine::new(EngineConfig {
+        mode: GameMode::Deathmatch,
+        steam_id: None,
+    });
+    let mut p = frame();
+    kills(&mut p, 1, 0);
+    p["player"]["match_stats"]["kills"] = json!(8);
+    send(&mut e, 0, &p);
+    hp(&mut p, 0);
+    send(&mut e, 1, &p);
+    hp(&mut p, 100);
+    p["player"]["match_stats"]["kills"] = json!(9);
+    assert!(send(&mut e, 2, &p).contains(&kill(1, false, "")));
+    assert!(send(&mut e, 3, &p).is_empty());
+}
+
+#[test]
+fn r03_r07_split_winner_and_team_change() {
+    let (mut e, mut p) = start();
+    p["player"]["team"] = json!("CT");
+    assert_eq!(
+        send(&mut e, 1, &p),
+        [
+            E::TeamChanged {
+                team: Some(Team::Ct)
+            },
+            cue(Cue::Halftime)
+        ]
+    );
+    p["round"]["win_team"] = json!("T");
+    assert!(send(&mut e, 2, &p).is_empty());
+    p["round"] = json!({"phase":"over"});
+    assert_eq!(send(&mut e, 3, &p), [cue(Cue::RoundLose)]);
+    assert!(send(&mut e, 4, &p).is_empty());
+}
+
+#[test]
+fn r17_gun_overrides_grenade() {
+    let mut e = Engine::default();
+    let mut p = frame();
+    gun(&mut p, "molotov", 0);
+    send(&mut e, 0, &p);
+    gun(&mut p, "ak47", 30);
+    send(&mut e, 1, &p);
+    tick(&mut e, 60);
+    gun(&mut p, "ak47", 29);
+    kills(&mut p, 1, 0);
+    assert_eq!(
+        send(&mut e, 100, &p),
+        [shot(1, false), kill(1, false, "ak47")]
+    );
+}

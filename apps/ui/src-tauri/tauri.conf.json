@@ -1,0 +1,13 @@
+{
+  "productName": "帆派助手",
+  "identifier": "online.fantool.fanpai",
+  "build": { "frontendDist": "../dist", "devUrl": "http://127.0.0.1:5199" },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://fan.localhost; connect-src 'self' ipc: http://ipc.localhost http://fan.localhost; font-src 'self'",
+      "capabilities": ["main"]
+    }
+  },
+  "bundle": { "active": false, "icon": ["icons/icon.ico"] }
+}

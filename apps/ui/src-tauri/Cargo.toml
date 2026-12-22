@@ -1,0 +1,26 @@
+[package]
+name = "fanpai-ui"
+version = "3.0.0-dev"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[workspace]
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+model = { path = "../../../crates/model" }
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+windows = { version = "0.62.2", features = ["Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 4

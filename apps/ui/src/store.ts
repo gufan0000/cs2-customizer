@@ -1,0 +1,114 @@
+// 界面的状态。设置直接改 s，改完自动存、自动进撤销记录；不用在每个控件里写保存。
+import { computed, nextTick, reactive, ref, watch } from 'vue';
+import { call, connect, onPush } from './core';
+import type { Hello } from './gen/Hello';
+import type { Library } from './gen/Library';
+import type { LegacyReport } from './gen/LegacyReport';
+import type { Settings } from './gen/Settings';
+import type { Status } from './gen/Status';
+import type { PageId, SetTab } from './catalog';
+
+export const s = reactive({}) as Settings;
+export const status = reactive({}) as Status;
+export const lib = reactive<Library>({ sounds: [], icons: [], flashImages: [] });
+export const ui = reactive({ ready: false, lost: false, version: '', page: 'home' as PageId, setTab: 'general' as SetTab, step: 1, menu: false, help: null as string | null, imported: null as LegacyReport | null });
+
+const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v));
+let rev = 0;
+/** 上一次记下来的样子，撤销用 */
+let known = '';
+/** 核心那边现在的样子 */
+let saved = '';
+const past = ref<string[]>([]);
+export const canUndo = computed(() => past.value.length > 0);
+let timer = 0;
+
+function put(next: Settings) {
+  // 逐项换掉而不是整个换，别处拿着的引用才不会断
+  for (const k in next) (s as unknown as Record<string, unknown>)[k] = (next as unknown as Record<string, unknown>)[k];
+}
+function mark() {
+  const now = JSON.stringify(s);
+  if (now === known) return;
+  past.value.push(known);
+  if (past.value.length > 60) past.value.shift();
+  known = now;
+}
+let sending: Promise<void> = Promise.resolve();
+function push() {
+  sending = sending.then(async () => {
+    const now = JSON.stringify(s);
+    if (now === saved) return;
+    try {
+      rev = await call<number>({ cmd: 'setSettings', base: rev, settings: JSON.parse(now) });
+      saved = now;
+    } catch (e) {
+      // 核心那边已经是别的样子了：拿最新的回来，别把别处的改动盖掉
+      const h = await call<Hello>({ cmd: 'hello' });
+      rev = h.rev;
+      saved = known = JSON.stringify(h.settings);
+      put(h.settings);
+      toast(typeof e === 'string' ? e : '没改成，已经换回软件里现在的设置');
+    }
+  });
+  return sending;
+}
+export const flush = () => (clearTimeout(timer), mark(), push());
+export async function undo() {
+  mark();
+  const p = past.value.pop();
+  if (!p) return toast('没有可以撤销的了');
+  known = p;
+  put(JSON.parse(p));
+  await nextTick();
+  clearTimeout(timer);
+  push();
+  toast('已撤销');
+}
+/** 改一件事并告诉用户，附一个撤销按钮 */
+export function edit(f: () => void, say?: string) {
+  mark();
+  f();
+  mark();
+  if (say) toast(say, '撤销', undo);
+}
+
+export const msg = reactive({ text: '', button: '', on: false, act: () => {} });
+let mt = 0;
+export function toast(text: string, button = '', act: () => void = () => {}) {
+  Object.assign(msg, { text, button, act, on: true });
+  clearTimeout(mt);
+  mt = window.setTimeout(() => (msg.on = false), button ? 5000 : 2600);
+}
+
+export function go(page: PageId, tab?: SetTab) {
+  ui.page = page;
+  ui.menu = false;
+  if (tab) ui.setTab = tab;
+}
+export const refreshLib = async () => Object.assign(lib, await call<Library>({ cmd: 'library' }));
+
+export async function start() {
+  await connect();
+  onPush(p => {
+    if (p.type === 'status') Object.assign(status, p.status);
+    else if (p.type === 'libraryChanged') void refreshLib();
+    else if (p.type === 'settings' && p.rev > rev && JSON.stringify(s) === saved) {
+      rev = p.rev;
+      saved = known = JSON.stringify(p.settings);
+      put(copy(p.settings));
+    }
+  });
+  const h = await call<Hello>({ cmd: 'hello' });
+  rev = h.rev;
+  Object.assign(status, h.status);
+  put(h.settings);
+  known = saved = JSON.stringify(s);
+  ui.version = h.version;
+  ui.imported = h.imported;
+  ui.page = s.general.onboarded ? 'home' : 'guide';
+  await refreshLib();
+  watch(s, () => { clearTimeout(timer); timer = window.setTimeout(flush, 200); }, { deep: true });
+  addEventListener('pagehide', () => void flush());
+  ui.ready = true;
+}
