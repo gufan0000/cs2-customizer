@@ -27,6 +27,12 @@ export async function choose(folder = false): Promise<string[]> {
   const { invoke } = await import('@tauri-apps/api/core');
   return invoke<string[]>('choose', { folder });
 }
+/** 存到哪。取消返回空 */
+export async function chooseSave(name: string): Promise<string | null> {
+  if (!inApp) return `C:\\${name}`;
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<string | null>('choose_save', { name: name.replace(/[\\/:*?"<>|]/g, ' ') });
+}
 export async function openUrl(url: string) {
   if (!inApp) return void window.open(url, '_blank', 'noopener');
   const { invoke } = await import('@tauri-apps/api/core');

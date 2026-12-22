@@ -1,5 +1,7 @@
 //! 在导入阶段统一图集，运行时只需按行从左到右取帧。
 use super::*;
+#[path = "video.rs"]
+mod video;
 use image::{
     codecs::gif::GifDecoder, imageops, AnimationDecoder, ImageDecoder, ImageReader, Limits,
     RgbaImage,
@@ -258,6 +260,7 @@ impl Sources<'_> {
     fn render(&mut self) -> io::Result<Output> {
         match (self.image, self.json, self.frames.is_empty()) {
             (Some(p), Some(j), true) if has(p, &["png"]) => native(p, j),
+            (Some(p), None, true) if has(p, VIDEO) => video::convert(p),
             (Some(p), None, true) if has(p, &["gif"]) => gif(p),
             (Some(p), None, true) => sequence(&mut [p]),
             (None, None, false) => sequence(&mut self.frames),

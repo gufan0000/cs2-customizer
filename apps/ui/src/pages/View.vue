@@ -25,6 +25,6 @@ const del = () => { edit(() => { s.viewmodel.presets.splice(i.value, 1); }, '删
         <button class="lnk end" @click="del">删掉这个位置</button>
       </template>
     </section>
-    <section class="pane list"><Row name="轮着换" say="按一下换到下一个位置"><KeyPick v-model="s.viewmodel.cycleKey" label="切换持枪位置" clear /></Row><Row name="自动换" say="打开后每隔一会儿自己换"><Sw v-model="s.viewmodel.auto" label="自动换" /></Row><template v-if="s.viewmodel.auto"><Row name="开始和停止"><KeyPick v-model="s.viewmodel.autoKey" label="自动换持枪位置" clear /></Row><Slide v-model="s.viewmodel.autoEveryMs" name="隔多久" :min="0.5" :max="30" :step="0.5" :times="0.001" unit=" 秒" /></template></section>
+    <section class="pane list"><Row name="轮着换" say="按一下换到下一个位置"><KeyPick v-model="s.viewmodel.cycleKey" label="切换持枪位置" clear /></Row><Row name="自动换" :say="s.viewmodel.cycleKey ? '打开后每隔一会儿自己换' : '先给上面的「轮着换」设一个按键'"><Sw v-model="s.viewmodel.auto" label="自动换" /></Row><template v-if="s.viewmodel.auto"><Row name="开始和停止"><KeyPick v-model="s.viewmodel.autoKey" label="自动换持枪位置" clear /></Row><Slide v-model="s.viewmodel.autoEveryMs" name="隔多久" :min="0.5" :max="30" :step="0.5" :times="0.001" unit=" 秒" /></template></section>
   </div>
 </template>

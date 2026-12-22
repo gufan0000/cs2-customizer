@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref } from 'vue';
+import { onBeforeUnmount, ref, watch } from 'vue';
 import { call } from '../core';
 import { flush, s, toast } from '../store';
 import Head from '../parts/Head.vue';
@@ -12,6 +12,8 @@ const SITES = [['douyin', '抖音'], ['bilibili', 'B 站'], ['kuaishou', '快手
 const on = ref(false);
 async function tryIt(v: boolean) { await flush(); try { await call({ cmd: 'tryAfterlife', on: v }); on.value = v; } catch (e) { toast(typeof e === 'string' ? e : '没打开'); } }
 onBeforeUnmount(() => { if (on.value) void tryIt(false); });
+// 换了平台，核心会把旧窗口关掉
+watch(() => [s.afterlife.platform, s.afterlife.url, s.afterlife.mobile, s.afterlife.browser], () => (on.value = false));
 const flip = (m: string, v: boolean) => (s.afterlife.modes = v ? [...s.afterlife.modes, m] : s.afterlife.modes.filter(x => x !== m));
 </script>
 <template>

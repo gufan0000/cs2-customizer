@@ -4,4 +4,4 @@ import type { NowPlaying } from "./NowPlaying";
 import type { Settings } from "./Settings";
 import type { Status } from "./Status";
 
-export type Push = { "type": "settings", rev: number, settings: Settings, } | { "type": "status", status: Status, } | { "type": "event", event: GameEvent, } | { "type": "libraryChanged" } | { "type": "music", now: NowPlaying | null, };
+export type Push = { "type": "settings", rev: number, settings: Settings, } | { "type": "status", status: Status, } | { "type": "event", event: GameEvent, } | { "type": "libraryChanged" } | { "type": "music", now: NowPlaying | null, } | { "type": "say", text: string, };

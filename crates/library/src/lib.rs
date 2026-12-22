@@ -2,7 +2,9 @@
 mod archive;
 mod atlas;
 mod install;
+mod manage;
 pub use install::{copy_legacy, import};
+pub use manage::{remove, rename, StyleError};
 use model::{
     Cue, PerWeapon,
     SoundKind::{self, *},
@@ -83,6 +85,7 @@ fn id(w: &str) -> &str {
     }
 }
 const AUDIO: &[&str] = &["mp3", "wav", "ogg"];
+const VIDEO: &[&str] = &["mp4", "mov", "webm", "avi", "mkv"];
 const FRAME: &[&str] = &["png", "jpg", "jpeg", "bmp", "webp"];
 const FLASH_IMG: &[&str] = &["png", "jpg", "jpeg", "gif"];
 const ROUNDS: &[(&str, Cue)] = &[
@@ -181,6 +184,17 @@ fn exact<'a>(paths: &'a [PathBuf], s: &str) -> Option<&'a PathBuf> {
             .iter()
             .find(|p| stem(p).eq_ignore_ascii_case(s) && ext(p).eq_ignore_ascii_case(e))
     })
+}
+// 散放的编号文件和风格目录共享名字；纯编号仍留给旧版的默认回退。
+fn flat_style(p: &Path) -> Option<(&str, u32, bool)> {
+    let s = stem(p);
+    let base = s.strip_suffix("-headshot").unwrap_or(s);
+    let n = base.chars().next_back()?.to_digit(10)?;
+    if !(1..=5).contains(&n) {
+        return None;
+    }
+    let style = &base[..base.len() - 1];
+    (valid(style) && !style.ends_with('-')).then_some((style, n, base != s))
 }
 fn level(s: &str) -> bool {
     matches!(
@@ -421,6 +435,21 @@ impl Library {
                     Gun => b.simple = paths.into_iter().take(5).collect(),
                     Flash => b.simple = paths,
                     _ => b.simple.push(paths[0].clone()),
+                }
+            }
+        }
+        if matches!(k, Kill | Voice) {
+            let mut paths = files(parent, AUDIO);
+            paths.sort_by_key(|p| AUDIO.iter().position(|e| ext(p).eq_ignore_ascii_case(e)));
+            for p in paths {
+                if let Some((style, n, hs)) = flat_style(&p) {
+                    let b = self.bank(k, w, style);
+                    if let std::collections::btree_map::Entry::Vacant(slot) =
+                        b.levels.entry((n, hs))
+                    {
+                        slot.insert(vec![p]);
+                        b.count += 1;
+                    }
                 }
             }
         }

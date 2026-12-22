@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import type { SetTab } from '../catalog';
-import { call, choose } from '../core';
+import { call, choose, chooseSave } from '../core';
 import { DEFAULTS } from '../defaults';
 import type { LogLine } from '../gen/LogLine';
 import type { Settings } from '../gen/Settings';
@@ -26,6 +26,8 @@ const when = (n: number) => new Date(n * 1000).toLocaleString('zh-CN', { month: 
 const clock = (n: number) => new Date(n).toLocaleTimeString('zh-CN', { hour12: false });
 async function save() { await flush(); await call({ cmd: 'takeSnapshot', name: name.value.trim() || '我的方案' }); name.value = ''; await load(); toast('存好了'); }
 async function back(x: Snapshot) { await flush(); try { await call({ cmd: 'restoreSnapshot', id: x.id }); toast(`换成「${x.name}」了。原来的也存了一份`); await load(); } catch (e) { toast(typeof e === 'string' ? e : '这一份打不开了'); } }
+async function give(x: Snapshot) { const path = await chooseSave(`${x.name}.fanpai`); if (path) try { await call({ cmd: 'exportKit', id: x.id, path }); toast('存成文件了，发给朋友，拖进软件就能用'); } catch (e) { toast(typeof e === 'string' ? e : '没存成'); } }
+async function get() { const [path] = await choose(); if (path) try { const k = await call<Snapshot>({ cmd: 'importKit', path }); await load(); toast(`收到「${k.name}」，点「换成这份」就能用`); } catch (e) { toast(typeof e === 'string' ? e : '这个文件不是方案'); } }
 async function drop(x: Snapshot) { if (sure.value !== x.id) { sure.value = x.id; return; } await call({ cmd: 'deleteSnapshot', id: x.id }).catch(() => {}); sure.value = ''; await load(); }
 const factory = () => edit(() => { const d: Settings = structuredClone(DEFAULTS); const keep = { gameDir: s.general.gameDir, steamId: s.general.steamId, gsiPort: s.general.gsiPort, onboarded: true }; const all = d as unknown as Record<string, unknown>; delete all.hudRule; for (const k in all) (s as unknown as Record<string, unknown>)[k] = all[k]; Object.assign(s.general, keep); }, '全部恢复成刚装好的样子');
 async function dir() { const [d] = await choose(true); if (d) { s.general.gameDir = d; await flush(); } }
@@ -53,8 +55,8 @@ const setMap = (m: string, id: string) => { if (id) s.mapKits.maps[m] = id; else
     </section>
     <section v-else-if="ui.setTab === 'keys'" class="pane list"><Row v-for="u in uses" :key="u.name" :name="u.name" :say="u.on ? '' : '这个功能现在关着'"><KeyPick :model-value="u.get()" :label="u.name" clear @update:model-value="u.set($event)" /></Row></section>
     <template v-else-if="ui.setTab === 'backup'">
-      <section class="pane"><h2>存一份现在的设置</h2><form class="bar" @submit.prevent="save"><input v-model="name" class="txt wide" type="text" maxlength="24" placeholder="起个名字，比如「上分用」" aria-label="给这一份起个名字" /><button class="btn go">存下来</button></form></section>
-      <section class="pane list"><Row v-for="x in snaps" :key="x.id" :name="x.name" :say="when(x.at) + (x.auto ? '，自动存的' : '')"><button class="btn" @click="back(x)">换成这份</button><button class="btn" :class="{ danger: sure === x.id }" @click="drop(x)">{{ sure === x.id ? '真的删掉' : '删除' }}</button></Row><p v-if="!snaps.length" class="note">还没有存过。每次大改之前，软件也会自动存一份。</p></section>
+      <section class="pane"><h2>存一份现在的设置</h2><form class="bar" @submit.prevent="save"><input v-model="name" class="txt wide" type="text" maxlength="24" placeholder="起个名字，比如「上分用」" aria-label="给这一份起个名字" /><button class="btn go">存下来</button><button type="button" class="btn" @click="get">打开朋友给的方案</button></form></section>
+      <section class="pane list"><Row v-for="x in snaps" :key="x.id" :name="x.name" :say="when(x.at) + (x.auto ? '，自动存的' : '')"><button class="btn" @click="back(x)">换成这份</button><button v-if="!x.auto" class="btn" @click="give(x)">发给朋友</button><button class="btn" :class="{ danger: sure === x.id }" @click="drop(x)">{{ sure === x.id ? '真的删掉' : '删除' }}</button></Row><p v-if="!snaps.length" class="note">还没有存过。每次大改之前，软件也会自动存一份。</p></section>
       <section class="pane list"><Row name="按地图自动换" say="进到哪张图，就换成你给它选的那份"><Sw v-model="s.mapKits.on" label="按地图自动换" /></Row><template v-if="s.mapKits.on"><p v-if="!mine.length" class="note">先在上面存几份，才能给地图选。</p><template v-else><Row v-for="[m, n] in MAPS" :key="m" :name="n"><select :value="s.mapKits.maps[m] ?? ''" :aria-label="`${n} 用哪一份`" @change="setMap(m, ($event.target as HTMLSelectElement).value)"><option value="">不换</option><option v-for="x in mine" :key="x.id" :value="x.id">{{ x.name }}</option></select></Row></template></template></section>
       <section class="pane list"><Row name="全部恢复成刚装好的样子" say="恢复后还能撤销"><button class="btn" @click="factory">恢复默认</button></Row></section>
     </template>

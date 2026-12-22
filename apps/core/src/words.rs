@@ -114,6 +114,69 @@ pub fn why(code: &str) -> &'static str {
         _ => "没放出来",
     }
 }
+pub fn style(e: &library::StyleError) -> String {
+    use library::StyleError as X;
+    match e {
+        X::BuiltIn => "这一套是软件自带的，不能改名也不能删".into(),
+        X::Missing => "找不到这一套，可能已经删掉了".into(),
+        X::Exists => "已经有一套叫这个名字了，换一个".into(),
+        X::BadName => "这个名字用不了。别用 \\ / : * ? \" < > | 这些符号".into(),
+        X::Io(e) => file_io(e),
+    }
+}
+pub fn file(e: &settings::FileError) -> String {
+    use settings::FileError as X;
+    match e {
+        X::NotOurs => "这个文件不是帆派助手导出的".into(),
+        X::TooNew => "这个文件是新版软件存的，更新软件后再打开".into(),
+        X::Broken => "这个文件坏了，或者没传完整。让朋友重新发一次".into(),
+        X::Io(e) => file_io(e),
+    }
+}
+pub fn file_io(e: &io::Error) -> String {
+    use io::ErrorKind as I;
+    match e.kind() {
+        I::NotFound => "找不到这个文件".into(),
+        I::PermissionDenied => "文件正被别的软件占用，或者没有权限动它".into(),
+        _ => io(e),
+    }
+}
+pub fn song(why: player::Why) -> &'static str {
+    use player::Why as W;
+    match why {
+        W::Url => "网上的歌现在还放不了",
+        W::Open => "找不到这个文件，可能挪走或者删掉了",
+        W::Format => "认不出这种格式",
+        W::Decode => "文件坏了，放不出来",
+    }
+}
+pub fn board(why: board::Why) -> &'static str {
+    use board::Why as W;
+    match why {
+        W::Disabled => "「按键放声音」没打开",
+        W::NoCable => "没找到虚拟声卡 VB-Cable，队友听不到",
+        W::Slot => "这个键还没选声音",
+        W::Decode => "声音文件打不开，可能坏了或者挪走了",
+        W::Output => "虚拟声卡放不出声音，重启电脑再试",
+        W::Microphone => "麦克风打不开，看看是不是被别的软件独占了",
+        W::Monitor => "自己听到的那一份没放出来，队友那边不受影响",
+        W::PttDown => "开麦键没按下去。换成键盘上的键再试，鼠标键不行",
+        W::PttUp => "开麦键没松开，自己按一下它",
+    }
+}
+pub fn video(why: afterlife::Why) -> &'static str {
+    use afterlife::Why as W;
+    match why {
+        W::Browser => "没找到 Edge 或者 Chrome 浏览器",
+        W::Url => "网址不对，要以 https:// 开头",
+        W::Profile => "上次开的那个视频窗口还没关掉，等几秒再试",
+        W::Launch => "浏览器没打开",
+        W::Timeout => "浏览器太久没反应",
+        W::Window => "视频窗口不见了，可能被关掉了",
+        W::Focus => "没能自动切回游戏，点一下游戏画面",
+        W::Audio => "视频的声音没停住",
+    }
+}
 pub fn io(e: &io::Error) -> String {
     use io::ErrorKind as I;
     match e.kind() {

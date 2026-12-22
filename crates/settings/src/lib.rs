@@ -1,5 +1,9 @@
 //! 一个 Store 由核心独占。修订号只在这次打开期间有效。
+mod files;
 mod legacy;
+mod replace;
+pub use files::{export_kit, export_xchr, import_kit, import_xchr, FileError};
+pub use replace::replace_style;
 mod normalize;
 mod store;
 

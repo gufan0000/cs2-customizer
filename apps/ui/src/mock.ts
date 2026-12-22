@@ -60,6 +60,8 @@ export async function call(c: Call): Promise<unknown> {
     case 'readCrosshair': if (!c.code.startsWith('CSGO-')) throw '剪贴板里不是准心分享码。先在游戏或网页上复制，再点这里'; return { ...settings.crosshair, size: 6, gap: 2, color: '#43e8ff' };
     case 'shareCrosshair': return 'CSGO-AAAAA-AAAAA-AAAAA-AAAAA-AAAAA';
     case 'microphones': return ['麦克风（USB 声卡）'];
+    case 'importKit': return snap('朋友的方案', false);
+    case 'importCrosshair': return { ...settings.crosshair, color: '#43e8ff' };
     case 'nowPlaying': return playing;
     case 'music': { const l = settings.music.playlists[0]?.songs ?? [], a = c.act, i = a.type === 'play' ? a.index ?? playing?.index ?? 0 : a.type === 'next' ? ((playing?.index ?? 0) + 1) % l.length : a.type === 'prev' ? ((playing?.index ?? 0) + l.length - 1) % l.length : playing?.index ?? 0; playing = l[i] ? { index: i, title: l[i].title, artist: l[i].artist, playing: a.type !== 'pause', atMs: a.type === 'seek' ? a.ms : 0, totalMs: (l[i].seconds || 200) * 1000 } : null; emit({ type: 'music', now: playing }); return null; }
     case 'readSongs': return c.paths.map(path => ({ title: path, artist: '', path, seconds: 180 }));

@@ -141,9 +141,9 @@ const GROUPS = {
     await fn('准心');
     await p.click('.crs button:nth-child(6)');
     ok('一点换成圆环准心', await ev(() => __ui.s.crosshair.shape === 'circle'));
-    ok('复杂项默认收起', !(await p.isVisible('text=中间空隙')));
+    ok('复杂项默认收起', !(await p.isVisible('text=粗细')));
     await p.click('.fold:text-is("更多调整")');
-    ok('展开后能细调', await p.isVisible('text=中间空隙'));
+    ok('展开后能细调', await p.isVisible('text=粗细'));
     await p.click('button:text-is("这一项恢复默认")');
     await wait(80);
     ok('这一项恢复默认', await ev(() => __ui.s.crosshair.shape === 'cross' && __ui.s.crosshair.gap === 4));

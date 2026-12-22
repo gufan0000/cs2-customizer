@@ -65,6 +65,8 @@ export async function undo() {
   push();
   toast('已撤销');
 }
+/** 素材改名、删除以后，以前的记录里还是旧名字，退回去会没声音 */
+export const clearUndo = () => (past.value = []);
 /** 改一件事并告诉用户，附一个撤销按钮 */
 export function edit(f: () => void, say?: string) {
   mark();
@@ -93,6 +95,7 @@ export async function start() {
   onPush(p => {
     if (p.type === 'status') Object.assign(status, p.status);
     else if (p.type === 'libraryChanged') void refreshLib();
+    else if (p.type === 'say') toast(p.text);
     else if (p.type === 'settings' && p.rev > rev && JSON.stringify(s) === saved) {
       rev = p.rev;
       saved = known = JSON.stringify(p.settings);

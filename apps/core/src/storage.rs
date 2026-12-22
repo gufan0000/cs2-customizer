@@ -1,4 +1,4 @@
-use model::{LegacyReport, Settings, Snapshot};
+use model::LegacyReport;
 use serde_json::Value;
 use settings::{Opened, Store};
 use std::{
@@ -52,36 +52,6 @@ impl Data {
         if self.imported.take().is_some() {
             let _ = fs::remove_file(self.dir.join("migration.json"));
         }
-    }
-    // Store currently exposes only destructive restore. Validate against its index
-    // before opening a snapshot for a map kit or deleting an explicit selection.
-    fn snapshot(&self, id: &str) -> io::Result<PathBuf> {
-        if id.len() != 32
-            || !id.bytes().all(|c| c.is_ascii_hexdigit())
-            || !self.store.snapshots().iter().any(|s| s.id == id)
-        {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        let path = self.dir.join(format!("snapshot-{id}.json"));
-        if !fs::symlink_metadata(&path)?.is_file() {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        Ok(path)
-    }
-    pub fn load(&self, id: &str) -> io::Result<Settings> {
-        #[derive(serde::Deserialize)]
-        struct Saved {
-            meta: Snapshot,
-            settings: Settings,
-        }
-        let saved: Saved = serde_json::from_slice(&fs::read(self.snapshot(id)?)?)?;
-        if saved.meta.id != id || saved.settings.version > model::SETTINGS_VERSION {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        Ok(saved.settings)
-    }
-    pub fn delete(&self, id: &str) -> io::Result<()> {
-        fs::remove_file(self.snapshot(id)?)
     }
 }
 // Only constant event identifiers reach disk. Never log packets or settings.

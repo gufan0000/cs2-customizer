@@ -74,6 +74,12 @@ fn choose(window: WebviewWindow, folder: bool) -> Vec<PathBuf> {
     }
 }
 
+#[tauri::command(async)]
+fn choose_save(window: WebviewWindow, name: String) -> Option<PathBuf> {
+    let ext = name.rsplit_once('.').map(|v| v.1.to_owned()).unwrap_or_default();
+    rfd::FileDialog::new().set_parent(&window).add_filter("帆派助手的文件", &[ext]).set_file_name(name).save_file()
+}
+
 #[tauri::command]
 fn open_url(url: String) {
     if url.starts_with("https://") || url.starts_with("http://") {
@@ -148,7 +154,7 @@ fn main() {
         return;
     }
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![call, choose, open_url])
+        .invoke_handler(tauri::generate_handler![call, choose, choose_save, open_url])
         .register_asynchronous_uri_scheme_protocol("fan", |_, req, reply| {
             let path = req.uri().path().to_owned();
             thread::spawn(move || {
@@ -166,6 +172,8 @@ fn main() {
                 .inner_size(size.w.max(900.), size.h.max(640.))
                 .min_inner_size(900., 640.)
                 .center()
+                // 贴准心分享码要读剪贴板，不开就会弹浏览器的询问框
+                .enable_clipboard_access()
                 .decorations(false)
                 .shadow(true)
                 .background_color(tauri::window::Color(10, 9, 12, 255))

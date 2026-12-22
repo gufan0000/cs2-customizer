@@ -750,3 +750,64 @@ fn numbered_icon_style() {
     assert!(dst.path("kill_icons/2/3.png").exists(), "{r:?}");
     assert_eq!(dst.metadata("kill_icons/2/3.json")["frames"], 1);
 }
+
+#[test]
+fn manage_all_locations() {
+    use library::{remove, rename, StyleError::*};
+    use model::{Shelf, SoundKind};
+    use std::os::windows::fs::OpenOptionsExt;
+    let user = Tree::new();
+    let builtin = Tree::new();
+    let roots = [user.0.clone(), builtin.0.clone()];
+    let shelf = Shelf::Sound {
+        kind: SoundKind::Kill,
+    };
+    builtin.file("audio/kill_sounds/other/1.mp3");
+    assert!(matches!(remove(&roots, shelf, "other"), Err(BuiltIn)));
+    assert!(matches!(remove(&roots, shelf, "absent"), Err(Missing)));
+    assert!(matches!(
+        rename(&roots, shelf, "abc", "../bad"),
+        Err(BadName)
+    ));
+    let flat = user.file("audio/kill_sounds/abc1.mp3");
+    assert_eq!(
+        user.scan().resolve(
+            &Kill {
+                style: "abc",
+                weapon: None,
+                streak: 1,
+                headshot: false
+            },
+            0
+        ),
+        Some(flat.as_path())
+    );
+    let generic = user.file("audio/kill_sounds/abc/1.mp3");
+    let gun = user.file("audio/weapon_kill_sounds/ak47/abc/1.mp3");
+    assert!(matches!(rename(&roots, shelf, "abc", "other"), Err(Exists)));
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&gun)
+        .unwrap();
+    assert!(rename(&roots, shelf, "abc", "new").is_err());
+    drop(lock);
+    assert!(flat.exists() && generic.exists() && gun.exists());
+    rename(&roots, shelf, "abc", "ABC").unwrap();
+    let lib = user.scan();
+    assert!(lib.summary().sounds.iter().any(|s| s.name == "ABC"));
+    rename(&roots, shelf, "ABC", "new").unwrap();
+    assert!(user.path("audio/kill_sounds/new1.mp3").exists());
+    assert!(user
+        .path("audio/weapon_kill_sounds/ak47/new/1.mp3")
+        .exists());
+    assert!(user.path("audio/kill_sounds/new/1.mp3").exists());
+    for i in 1..=5 {
+        user.file(&format!("kill1-{i}/1.png"));
+    }
+    rename(&roots, Shelf::Icon, "默认", "new").unwrap();
+    for i in 1..=5 {
+        assert!(user.path(&format!("kill_icons/new/{i}/1.png")).exists())
+    }
+    assert!(user.scan().icon_dir("new").is_some());
+}

@@ -3,9 +3,9 @@ import { computed } from 'vue';
 import type { Crosshair } from '../gen/Crosshair';
 import type { CrosshairKill } from '../gen/CrosshairKill';
 import type { CrosshairMotion } from '../gen/CrosshairMotion';
-import { call } from '../core';
+import { call, choose, chooseSave } from '../core';
 import { crossSvg } from '../cross';
-import { edit, s, toast } from '../store';
+import { edit, flush, s, toast } from '../store';
 import Dots from '../parts/Dots.vue';
 import Draw from '../parts/Draw.vue';
 import More from '../parts/More.vue';
@@ -28,6 +28,8 @@ async function paste() {
 async function share() {
   try { await navigator.clipboard.writeText(await call<string>({ cmd: 'shareCrosshair' })); toast('分享码已复制，可以发给朋友'); } catch (e) { toast(typeof e === 'string' ? e : '没复制成，再点一次'); }
 }
+async function load() { const [path] = await choose(); if (path) try { const c = await call<Crosshair>({ cmd: 'importCrosshair', path }); edit(() => Object.assign(s.crosshair, c, { on: true }), '换成文件里的准心了'); } catch (e) { toast(typeof e === 'string' ? e : '这个文件不是准心'); } }
+async function save() { await flush(); const path = await chooseSave('我的准心.xchr'); if (path) try { await call({ cmd: 'exportCrosshair', path }); toast('存好了，自己画的准心也在里面'); } catch (e) { toast(typeof e === 'string' ? e : '没存成'); } }
 </script>
 <template>
   <Pane fn="crosshair" part="crosshair">
@@ -36,7 +38,7 @@ async function share() {
     <Draw v-if="x.shape === 'custom'" v-model="s.crosshair.custom" />
     <Row name="颜色"><Dots v-model="s.crosshair.color" label="准心颜色" /></Row>
     <Slide v-if="x.shape !== 'custom' && x.shape !== 'dot'" v-model="s.crosshair.size" name="大小" :min="1" :max="60" /><Slide v-else v-model="s.crosshair.thickness" name="大小" :min="1" :max="20" />
-    <div class="bar"><button class="btn" @click="paste">贴分享码</button><button class="btn" @click="share">复制分享码</button></div>
+    <div class="bar"><button class="btn" @click="paste">贴分享码</button><button class="btn" @click="share">复制分享码</button></div><div class="bar"><button class="lnk end" @click="load">打开准心文件</button><button class="lnk end" @click="save">存成准心文件</button></div>
     <More>
       <Slide v-if="x.shape === 'cross' || x.shape === 't'" v-model="s.crosshair.gap" name="中间空隙" :min="-10" :max="40" /><Slide v-if="x.shape !== 'dot' && x.shape !== 'custom'" v-model="s.crosshair.thickness" name="粗细" :min="1" :max="12" :step="0.5" /><Slide v-model="s.crosshair.opacity" name="不透明度" :min="10" :max="100" :times="100" unit="%" /><Slide v-model="s.crosshair.outline" name="黑色描边" :min="0" :max="4" :step="0.5" />
       <Row v-if="x.shape !== 'dot'" name="中心点"><Sw v-model="s.crosshair.dot" label="中心点" /></Row>

@@ -9,6 +9,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "afterlife"
+version = "3.0.0-dev"
+dependencies = [
+ "model",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
 name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -42,6 +51,15 @@ name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
+
+[[package]]
+name = "board"
+version = "3.0.0-dev"
+dependencies = [
+ "audio",
+ "model",
+ "windows",
+]
 
 [[package]]
 name = "bumpalo"
@@ -151,7 +169,9 @@ checksum = "af9673d8203fcb076b19dfd17e38b3d4ae9f44959416ea532ce72415a6020365"
 name = "fanpai-core"
 version = "3.0.0-dev"
 dependencies = [
+ "afterlife",
  "audio",
+ "board",
  "cfg",
  "engine",
  "input",
@@ -159,6 +179,7 @@ dependencies = [
  "magnifier",
  "model",
  "overlay",
+ "player",
  "serde",
  "serde_json",
  "settings",
@@ -296,6 +317,7 @@ dependencies = [
  "model",
  "serde",
  "serde_json",
+ "windows",
  "zip",
 ]
 
@@ -396,6 +418,16 @@ dependencies = [
  "serde_json",
  "windows",
  "windows-numerics",
+]
+
+[[package]]
+name = "player"
+version = "3.0.0-dev"
+dependencies = [
+ "audio",
+ "model",
+ "serde_json",
+ "symphonia",
 ]
 
 [[package]]
@@ -509,6 +541,7 @@ dependencies = [
  "model",
  "serde",
  "serde_json",
+ "zip",
 ]
 
 [[package]]

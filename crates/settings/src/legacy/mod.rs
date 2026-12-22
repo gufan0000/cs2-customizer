@@ -26,8 +26,7 @@ impl<'a> Reader<'a> {
         }
     }
     fn bad(&mut self, name: &str) {
-        self.notes
-            .push(format!("{name} 无效，已用默认值"));
+        self.notes.push(format!("{name} 无效，已用默认值"));
     }
     fn get<T: DeserializeOwned>(&mut self, k: &str, d: T) -> T {
         let v = self.value(k);

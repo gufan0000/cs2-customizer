@@ -7,6 +7,12 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+/// 自动换持枪位置的开始停止键
+pub fn swing_key(s: &Settings) -> Option<&str> {
+    let v = &s.viewmodel;
+    v.auto_key.as_deref().filter(|_| v.on && v.auto)
+}
+
 type Sync = Arc<Mutex<Option<(PathBuf, Config)>>>;
 pub struct Tools {
     /// 测试时没有，什么都不开
@@ -74,6 +80,12 @@ impl Tools {
             if picking {
                 want.extend(aim::DIGITS.map(String::from));
             }
+        }
+        want.extend(swing_key(s).map(String::from));
+        let b = &s.soundboard;
+        if b.on {
+            let keys = b.slots.iter().map(|x| &x.key).chain(&b.stop_key);
+            want.extend(keys.filter(|k| !k.is_empty()).cloned());
         }
         if want == self.watching && (want.is_empty() || self.keys.is_some()) {
             return true;

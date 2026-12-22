@@ -10,6 +10,6 @@ export type Music = { on: boolean, volume: number, order: PlayOrder, onDeath: On
  */
 deathVolume: number | null, onRevive: OnRevive, reviveVolume: number, fade: boolean, fadeInMs: number, fadeOutMs: number, playlists: Array<Playlist>, current: string | null, 
 /**
- * 游戏里显示小播放条
+ * 换歌时在游戏角落里说一声
  */
 showBar: boolean, };

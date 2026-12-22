@@ -24,7 +24,7 @@ pub(super) fn safe(s: &str) -> bool {
     })
 }
 pub(super) fn allowed(p: &Path) -> bool {
-    has(p, AUDIO) || has(p, FRAME) || has(p, &["gif", "json"])
+    has(p, VIDEO) || has(p, AUDIO) || has(p, FRAME) || has(p, &["gif", "json"])
 }
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, "路径或素材格式无效")
@@ -508,13 +508,16 @@ fn plan(
                     .push((p.clone(), filename.into()));
                 continue;
             }
-            if cat.is_some_and(|c| c != "kill_icons") {
+            if !has(p, VIDEO) && cat.is_some_and(|c| c != "kill_icons") {
                 if !filename.eq_ignore_ascii_case("style.json") {
                     skip("请将图标放入 kill_icons/风格/ 目录")
                 }
                 continue;
             }
-            let dest = if matches!(
+            let dest = if has(p, VIDEO) {
+                let lvl = icon_level(stem(p).trim()).unwrap_or_else(|| "5".into());
+                PathBuf::from(format!("{lvl}.{}", ext(p)))
+            } else if matches!(
                 filename.to_ascii_lowercase().as_str(),
                 "style.json" | "preview.png"
             ) {

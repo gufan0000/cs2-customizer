@@ -130,3 +130,4 @@ p,small{text-wrap:pretty}
 .seek{display:grid;grid-template-columns:auto 1fr auto;gap:12px;align-items:center;font:600 17px/1 var(--num);font-variant-numeric:tabular-nums}
 .tune .pick{flex:1;min-width:0;text-align:left;align-self:stretch;overflow:hidden;text-overflow:ellipsis}.tune .pick small{display:block}.tune.on .pick{color:var(--b);font-weight:700}.tune:hover{background:var(--up)}
 @media(max-width:1080px){.player{grid-template-columns:auto minmax(0,1fr)}.seek{grid-column:1/-1}}
+.tile>div:has(.smenu){flex-wrap:wrap}.smenu{flex-basis:100%;display:flex;gap:8px;padding-top:8px}.smenu .txt{flex:1;min-width:0}

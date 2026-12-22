@@ -316,6 +316,9 @@ fn send(key: &str, steps: &[bool]) -> io::Result<()> {
             Anonymous: INPUT_0 {
                 ki: KEYBDINPUT {
                     wVk: VIRTUAL_KEY(key.vk & 255),
+                    // 游戏按扫描码认键
+                    wScan: unsafe { MapVirtualKeyW(u32::from(key.vk & 255), MAPVK_VK_TO_VSC) }
+                        as u16,
                     dwFlags: if *down { ext } else { ext | KEYEVENTF_KEYUP },
                     dwExtraInfo: TAG as usize,
                     ..Default::default()

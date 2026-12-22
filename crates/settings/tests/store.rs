@@ -240,3 +240,158 @@ fn sharing_violation_retries_then_preserves_old_on_failure() {
     release.join().unwrap();
     assert_eq!(t.read()["general"]["osd"], false);
 }
+
+#[test]
+fn portable_files() {
+    use settings::{export_kit, import_kit, FileError};
+    let dir = Temp::new();
+    let mut now = Settings::default();
+    now.general.game_dir = Some("local".into());
+    now.general.autostart = true;
+    now.general.gsi_port = 3210;
+    now.music.current = Some("local".into());
+    now.afterlife.browser = Some("local".into());
+    now.soundboard.microphone = Some("local".into());
+    now.map_kits.on = true;
+    let mut kit: Value = serde_json::from_slice(&export_kit("abc", &now)).unwrap();
+    assert!(!kit.to_string().contains("local"));
+    let data = &mut kit["settings"];
+    data["general"] =
+        json!({"gameDir":"X:/foreign","autostart":false,"gsiPort":1,"steamId":"12345678901234567"});
+    data["music"]["playlists"] = json!([{"songs":[{"path":"X:/foreign"}]}]);
+    data["soundboard"]["slots"] = json!([{"path":"X:/foreign"}]);
+    data["afterlife"]["browser"] = json!("X:/foreign");
+    data["mapKits"] = json!({"on":false});
+    data["volume"]["master"] = json!(42);
+    data["killSound"]["on"] = json!(true);
+    fs::write(dir.path(), kit.to_string()).unwrap();
+    let (name, s) = import_kit(&dir.path(), &now).unwrap();
+    assert_eq!(name, "abc");
+    assert_eq!(s.general, now.general);
+    assert_eq!(s.volume.master, 1.);
+    assert!(s.kill_sound.on && s.map_kits.on);
+    assert_eq!(s.music.current, now.music.current);
+    assert!(!serde_json::to_string(&s).unwrap().contains("foreign"));
+    kit["settings"]["general"] = json!(["X:/foreign", 3000]);
+    fs::write(dir.path(), kit.to_string()).unwrap();
+    assert!(matches!(
+        import_kit(&dir.path(), &now),
+        Err(FileError::Broken)
+    ));
+    kit["version"] = json!(9);
+    fs::write(dir.path(), kit.to_string()).unwrap();
+    assert!(matches!(
+        import_kit(&dir.path(), &now),
+        Err(FileError::TooNew)
+    ));
+    for bad in [b"{".as_slice(), b"PK", b"{}"] {
+        fs::write(dir.path(), bad).unwrap();
+        assert!(import_kit(&dir.path(), &now).is_err())
+    }
+}
+
+#[test]
+fn bundle_and_zip() {
+    use std::io::Write;
+    let dir = Temp::new();
+    let mut now = Settings::default();
+    now.general.game_dir = Some("local".into());
+    let bundle=json!({"schema":"fanpai_preset_bundle","schema_version":2,"items":[{"type":"crosshair","payload":{"crosshair_enabled":true,"csgo_dir":"X:/foreign"}}]}).to_string();
+    fs::write(dir.path(), &bundle).unwrap();
+    let (_, s) = settings::import_kit(&dir.path(), &now).unwrap();
+    assert!(s.crosshair.on);
+    assert_eq!(s.general, now.general);
+    for extra in [
+        "manifest.json",
+        "../bad",
+        "x\\..\\bad",
+        "C:/bad",
+        "oversize",
+    ] {
+        let mut z = zip::ZipWriter::new(fs::File::create(dir.path()).unwrap());
+        for (name, body) in [
+            ("bundle.json", bundle.as_str()),
+            (extra, r#"{"title":"foo"}"#),
+        ] {
+            z.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            z.write_all(body.as_bytes()).unwrap();
+            if name == "oversize" {
+                z.write_all(&vec![0; 4 * 1024 * 1024]).unwrap()
+            }
+        }
+        drop(z.finish().unwrap());
+        let r = settings::import_kit(&dir.path(), &now);
+        if extra == "manifest.json" {
+            assert_eq!(r.unwrap(), ("foo".into(), s.clone()))
+        } else {
+            assert!(r.is_err())
+        }
+    }
+}
+
+#[test]
+fn xchr_roundtrip() {
+    let now = model::Crosshair {
+        on: true,
+        on_kill: model::CrosshairKill::Shake,
+        ..Default::default()
+    };
+    let c = settings::import_xchr(br#"{"crosshair_data":[[3,2],[29,29]]}"#, &now).unwrap();
+    assert_eq!(c.custom[2].as_bytes()[3], b'1');
+    assert!(c.on);
+    assert_eq!(c.on_kill, now.on_kill);
+    assert_eq!(
+        settings::import_xchr(&settings::export_xchr(&c), &Default::default()).unwrap(),
+        c
+    );
+    for bad in [
+        "{}",
+        r#"{"crosshair_data":[[31,0]]}"#,
+        r#"{"crosshair_data":true}"#,
+    ] {
+        assert!(settings::import_xchr(bad.as_bytes(), &now).is_err())
+    }
+}
+
+#[test]
+fn style_references() {
+    use model::{Shelf, SoundKind::*};
+    use settings::replace_style;
+    let mut s = Settings::default();
+    s.kill_sound.style = Some("a".into());
+    s.kill_sound
+        .per_weapon
+        .insert("ak47".into(), Some("a".into()));
+    s.kill_icon.style = Some("a".into());
+    s.kill_icon.per_style.insert("a".into(), Default::default());
+    s.kill_icon.hidden.push("a".into());
+    s.cues.styles.insert(model::Cue::Assist, "a".into());
+    s.cues.grenades.insert("smokegrenade".into(), "a".into());
+    assert_eq!(
+        replace_style(&mut s, Shelf::Sound { kind: Kill }, "a", None),
+        2
+    );
+    assert_eq!(s.kill_sound.per_weapon["ak47"], None);
+    assert_eq!(replace_style(&mut s, Shelf::Icon, "a", Some("b")), 3);
+    assert_eq!(replace_style(&mut s, Shelf::Icon, "b", None), 3);
+    for kind in [Cue, Grenade] {
+        assert_eq!(replace_style(&mut s, Shelf::Sound { kind }, "a", None), 1)
+    }
+    assert!(s.cues.styles.is_empty() && s.cues.grenades.is_empty());
+}
+
+#[test]
+fn external_snapshot() {
+    let dir = Temp::new();
+    let (mut store, _) = Store::open(&dir.0).unwrap();
+    let mut s = Settings::default();
+    s.kill_voice.on = true;
+    let id = store.add_snapshot("a", &s).unwrap().id;
+    assert_eq!(store.load_snapshot(&id).unwrap(), s);
+    assert!(!store.get().1.kill_voice.on);
+    assert!(store.delete_snapshot("../settings").is_err());
+    store.delete_snapshot(&id).unwrap();
+    assert!(store.load_snapshot(&id).is_err());
+    assert!(store.snapshots().is_empty());
+}

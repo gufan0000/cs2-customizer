@@ -87,6 +87,34 @@ pub enum Call {
     },
     /// 开麦要用的东西齐不齐。回 `BoardStatus`
     Board,
+    /// 给一套素材改名，用着它的设置一起改
+    RenameStyle {
+        shelf: Shelf,
+        from: String,
+        to: String,
+    },
+    /// 删到回收站，用着它的设置改成不选
+    RemoveStyle {
+        shelf: Shelf,
+        name: String,
+    },
+    /// 把存下来的一份设置导成文件，发给朋友用。不含游戏位置这类只对这台电脑有用的
+    ExportKit {
+        id: String,
+        path: String,
+    },
+    /// 收别人的方案文件（旧版的预设也认）。只存进列表，不马上换。回 `Snapshot`
+    ImportKit {
+        path: String,
+    },
+    /// 准心文件 `.xchr`，自己画的准心也在里面
+    ExportCrosshair {
+        path: String,
+    },
+    /// 只看不改。回 `Crosshair`
+    ImportCrosshair {
+        path: String,
+    },
     /// 打开或收起短视频窗口，看看放的位置合不合适
     TryAfterlife {
         on: bool,
@@ -138,6 +166,20 @@ pub struct BoardStatus {
     pub microphone: Option<String>,
     /// 正在往队友那边送声音
     pub talking: bool,
+}
+
+/// 素材库里的哪一类
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub enum Shelf {
+    Sound { kind: SoundKind },
+    Icon,
+    FlashImage,
 }
 
 /// 本人现在的死活，音乐和短视频跟着它走
@@ -256,6 +298,10 @@ pub enum Push {
     LibraryChanged,
     Music {
         now: Option<NowPlaying>,
+    },
+    /// 界面上冒一句话
+    Say {
+        text: String,
     },
 }
 

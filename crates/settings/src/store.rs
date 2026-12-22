@@ -304,6 +304,18 @@ impl Store {
         }
         Ok(saved)
     }
+    pub fn load_snapshot(&self, id: &str) -> io::Result<Settings> {
+        let saved = self.read_snapshot(id)?;
+        let s: Settings = serde_json::from_value(saved.settings)?;
+        if s.version > SETTINGS_VERSION {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(s)
+    }
+    pub fn delete_snapshot(&self, id: &str) -> io::Result<()> {
+        self.read_snapshot(id)?;
+        retry(|| fs::remove_file(self.dir.join(format!("snapshot-{id}.json"))))
+    }
     fn list(&self) -> io::Result<Vec<Snapshot>> {
         let mut list = vec![];
         for entry in fs::read_dir(&self.dir)? {

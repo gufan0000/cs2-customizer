@@ -97,7 +97,26 @@ impl Output {
             d.release_now()
         }
     }
-    pub fn play(&mut self, s: Sound, preview: bool) -> Result<(), &'static str> {
+    /// 试放一个文件，不管它属于哪个功能
+    pub fn file(&self, path: &Path, gain: f32) -> Result<(), &'static str> {
+        let clip = self.clips.get(path).map_err(|_| "decode_failed")?;
+        if let Some(a) = &self.device {
+            if a.status().sample_rate == 0 {
+                return Err("no_device");
+            }
+            a.play(Play {
+                clip,
+                group: Group::Preview,
+                gain,
+                delay_ms: 0,
+                repeat: Default::default(),
+                fade_in_ms: 0,
+            });
+        }
+        Ok(())
+    }
+    /// 回来的是放的哪一段，转给队友听时要用
+    pub fn play(&mut self, s: Sound, preview: bool) -> Result<Arc<Clip>, &'static str> {
         let clip = match s.path {
             None => Some(tone()),
             Some(ref p) if preview => self.clips.get(p).ok(),
@@ -128,7 +147,7 @@ impl Output {
                 return Err("no_device");
             }
             a.play(Play {
-                clip,
+                clip: clip.clone(),
                 group,
                 gain: s.gain,
                 delay_ms: 0,
@@ -139,7 +158,7 @@ impl Output {
                 d.shot(duck)
             }
         }
-        Ok(())
+        Ok(clip)
     }
     pub fn clips(&self) -> Arc<Clips> {
         self.clips.clone()
