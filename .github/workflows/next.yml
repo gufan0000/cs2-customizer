@@ -1,0 +1,52 @@
+# 新版（Rust）的检查。只编译和跑测试，不发布任何东西
+name: next
+on:
+  push:
+    branches: [next]
+    paths-ignore: ['**/*.md', 'docs/**']
+  pull_request:
+    branches: [next]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  core:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: core-${{ hashFiles('Cargo.lock') }}
+      - run: rustup toolchain install stable --profile minimal -c clippy -c rustfmt && rustup default stable
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      # 界面用的类型由 model 的测试生成，忘了提交就在这里红
+      - run: git diff --exit-code -- apps/ui/src/gen
+  ui:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24, cache: npm, cache-dependency-path: apps/ui/package-lock.json }
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ui-${{ hashFiles('apps/ui/src-tauri/Cargo.lock') }}
+      - run: npm ci && npm run build
+        working-directory: apps/ui
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --locked
+        working-directory: apps/ui/src-tauri
