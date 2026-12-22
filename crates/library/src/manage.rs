@@ -200,6 +200,12 @@ fn change(
         if to == from {
             return Ok(());
         }
+        // 散放的文件把名字和编号连在一起，有的名字改完就认不回来了
+        let flat = matches!(shelf, Shelf::Sound { kind: Kill | Voice });
+        let lost = |p: &Path| flat_style(p).is_none_or(|v| v.0 != to);
+        if flat && plan.iter().any(|(src, dst)| src.is_file() && lost(dst)) {
+            return Err(BadName);
+        }
         if to.to_lowercase() != from.to_lowercase() {
             for root in roots {
                 if !parts(root, shelf, to, to)?.is_empty() {

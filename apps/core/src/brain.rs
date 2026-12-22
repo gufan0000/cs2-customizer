@@ -147,7 +147,7 @@ impl Brain {
                 return;
             }
             if let Some(w) = style.and_then(|s| t.want(k, s)) {
-                for i in 0..5 {
+                for i in 0..64 {
                     let Some(p) = self.lib.resolve(&w, i) else {
                         break;
                     };

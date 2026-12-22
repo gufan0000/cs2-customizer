@@ -20,11 +20,19 @@ pub struct Extras {
     player: Option<player::Player>,
     board: Option<board::Board>,
     video: Option<afterlife::Afterlife>,
-    /// 开麦线程按的是哪个键
-    ptt: Arc<Mutex<String>>,
+    /// 开麦键，和现在正按着的那个：没松开以前换了键，也要松对
+    ptt: Arc<Mutex<(String, Option<String>)>>,
     sent: (Music, Soundboard, Clips),
     seen: (Life, Option<String>),
 }
+fn let_go(held: &mut Option<String>) -> io::Result<()> {
+    if let Some(key) = held {
+        input::press(key, false)?;
+        *held = None
+    }
+    Ok(())
+}
+
 impl Extras {
     pub fn new(dir: PathBuf, bus: Option<Bus>) -> Self {
         Self {
@@ -88,25 +96,33 @@ impl Extras {
             ok &= self.video().is_some()
         }
         if !s.soundboard.on {
-            self.board = None;
+            self.stop_board();
         } else if self.board.is_none() || self.sent.1 != s.soundboard {
             if self.board.is_none() {
                 let ptt = self.ptt.clone();
-                let press = move |down| {
+                let press = move |down: bool| {
+                    let mut ptt = ptt.lock().unwrap();
+                    // 还有没松开的旧键时，也要先松掉再按新的
+                    let_go(&mut ptt.1)?;
+                    if !down {
+                        return Ok(());
+                    }
                     // 松开随时都行，按下只在游戏里
-                    if down && !overlay::in_game() {
+                    if !overlay::in_game() {
                         return Err(io::ErrorKind::NotConnected.into());
                     }
-                    input::press(&ptt.lock().unwrap(), down)
+                    // 先记再按：按到一半出错，也知道要松哪个
+                    let key = ptt.0.clone();
+                    ptt.1 = Some(key.clone());
+                    input::press(&key, true)
                 };
                 self.board = self
                     .say(Report::Board)
                     .and_then(|say| board::Board::start(press, say).ok());
             }
             if let Some(b) = &self.board {
-                // 返回时旧的键已经松开，这之后才能换
                 b.configure(&s.soundboard);
-                self.ptt.lock().unwrap().clone_from(&s.soundboard.ptt_key);
+                self.ptt.lock().unwrap().0.clone_from(&s.soundboard.ptt_key);
             }
             ok &= self.board.is_some()
         }
@@ -134,7 +150,9 @@ impl Extras {
     }
     pub fn new_match(&self) {
         if let Some(v) = &self.video {
-            v.new_match()
+            v.new_match();
+            // 换局时人可能一直活着，要重新告诉它
+            v.life(self.seen.0, self.seen.1.as_deref())
         }
     }
     pub fn act(&mut self, act: MusicAct) -> bool {
@@ -145,6 +163,11 @@ impl Extras {
     }
     pub fn try_video(&mut self, on: bool) -> bool {
         self.bus.is_none() || self.video().map(|v| v.try_it(on)).is_some()
+    }
+    /// 关掉音板并松开开麦键。没松开的留着，下次检查设置时再松；退出时最先做，别等放歌和浏览器收尾
+    pub fn stop_board(&mut self) {
+        self.board = None;
+        let _ = let_go(&mut self.ptt.lock().unwrap().1);
     }
     pub fn board(&self) -> Option<&board::Board> {
         self.board.as_ref()

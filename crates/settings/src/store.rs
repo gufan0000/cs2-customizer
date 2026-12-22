@@ -79,7 +79,8 @@ fn unique(dir: &Path, kind: &str) -> PathBuf {
     }
 }
 
-fn atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+/// 写到一半断电、硬盘满了，原来的文件都还在
+pub fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = unique(path.parent().unwrap(), "writing");
     let mut file = File::create_new(&tmp)?;
     let result = file.write_all(bytes).and_then(|_| file.sync_all());
@@ -92,7 +93,7 @@ fn atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn save(path: &Path, data: &impl Serialize) -> io::Result<()> {
-    atomic(path, &serde_json::to_vec_pretty(data)?)
+    write_file(path, &serde_json::to_vec_pretty(data)?)
 }
 
 fn future(raw: &Value) -> bool {
@@ -277,7 +278,7 @@ impl Store {
     }
     fn commit(&mut self, raw: Value, s: Settings) -> Result<u32, SetError> {
         if let Some(bytes) = &self.original {
-            atomic(&unique(&self.dir, "future"), bytes)?;
+            write_file(&unique(&self.dir, "future"), bytes)?;
         }
         save(&self.dir.join(FILE), &raw)?;
         self.original = None;

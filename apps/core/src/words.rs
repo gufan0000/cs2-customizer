@@ -141,6 +141,37 @@ pub fn file_io(e: &io::Error) -> String {
         _ => io(e),
     }
 }
+pub fn update(i: update::Info) -> model::UpdateInfo {
+    use model::UpdateStep as M;
+    use update::Step as S;
+    model::UpdateInfo {
+        version: i.version,
+        notes: i.notes,
+        must: i.must,
+        can_get: i.can_get,
+        page: i.page,
+        step: match i.step {
+            S::Idle => M::Idle,
+            S::Checking => M::Checking,
+            S::Ready => M::Ready,
+            S::Getting { percent } => M::Getting { percent },
+            S::Got => M::Got,
+            S::Failed(why) => M::Failed {
+                why: not_updated(why).into(),
+            },
+        },
+    }
+}
+pub fn not_updated(why: update::Why) -> &'static str {
+    use update::Why as W;
+    match why {
+        W::Network => "连不上官网，看看网络再试",
+        W::Server => "官网现在有点问题，过一会儿再试",
+        W::Disk => "安装包没存下来，看看硬盘是不是满了",
+        W::Checksum => "下到的安装包不完整，再下一次",
+        W::Launch => "安装包没打开",
+    }
+}
 pub fn song(why: player::Why) -> &'static str {
     use player::Why as W;
     match why {

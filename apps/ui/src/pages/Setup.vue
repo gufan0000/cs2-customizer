@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import type { SetTab } from '../catalog';
-import { call, choose, chooseSave } from '../core';
+import { call, choose, chooseSave, openUrl } from '../core';
+import type { UpdateAct } from '../gen/UpdateAct';
 import { DEFAULTS } from '../defaults';
 import type { LogLine } from '../gen/LogLine';
 import type { Settings } from '../gen/Settings';
@@ -15,6 +16,12 @@ import Row from '../parts/Row.vue';
 import Seg from '../parts/Seg.vue';
 import Slide from '../parts/Slide.vue';
 import Sw from '../parts/Sw.vue';
+const up = computed(() => ui.update);
+const update = (act: UpdateAct) => call({ cmd: 'update', act }).catch(e => toast(typeof e === 'string' ? e : '没成功，再试一次'));
+// 自己点的才说「已经是最新」，后台查的不出声
+let asked = false;
+const look = () => { asked = true; void update('check'); };
+watch(() => up.value?.step.type, t => { if (asked && t !== 'checking') { asked = false; if (t === 'idle' && !up.value?.must) toast('已经是最新的了'); } });
 const TABS: [SetTab, string][] = [['general', '常规'], ['keys', '快捷键'], ['backup', '备份和恢复'], ['check', '检查问题']];
 const snaps = ref<Snapshot[]>([]), name = ref(''), sure = ref(''), logs = ref<LogLine[]>([]);
 const uses = computed(() => keyUses());
@@ -40,6 +47,12 @@ const setMap = (m: string, id: string) => { if (id) s.mapKits.maps[m] = id; else
   <div class="wrap narrow">
     <div class="hd"><div><h1>设置</h1><p>软件本身的选项，和游戏里的效果无关</p></div></div>
     <div class="tabs" role="tablist"><button v-for="[k, n] in TABS" :key="k" role="tab" :aria-selected="ui.setTab === k" @click="ui.setTab = k">{{ n }}</button></div>
+    <section v-if="ui.setTab === 'general' && (up?.version || up?.must)" class="pane">
+      <h2>{{ up.version ? `新版 ${up.version}` : '这一版不能再用了' }}</h2><p v-if="up.must">现在这一版不再支持，更新以后才能保证正常。</p>
+      <ul v-if="up.notes.length" class="notes"><li v-for="n in up.notes" :key="n">{{ n }}</li></ul>
+      <p v-if="up.step.type === 'failed'" class="no" role="alert">{{ up.step.why }}</p>
+      <div class="bar"><template v-if="up.step.type === 'got'"><button class="btn go" @click="update('install')">安装</button><small>软件会先关掉，装好再打开。设置都还在</small></template><template v-else-if="up.step.type === 'getting'"><progress :value="up.step.percent" max="100" aria-label="下载进度"></progress><b>{{ up.step.percent }}%</b></template><button v-else-if="up.canGet" class="btn go" @click="update('get')">下载新版</button><button v-else-if="up.page" class="btn go" @click="openUrl(up.page)">去网页下载</button></div>
+    </section>
     <section v-if="ui.setTab === 'general'" class="pane list">
       <Row name="重新走一遍新手引导" say="三步，一分钟"><button class="btn" @click="ui.step = 1; go('guide')">开始</button></Row>
       <Row name="CS2 位置" :say="status.gameDir ?? '没找到，点右边自己选'"><button class="btn" @click="dir">更换</button></Row>
@@ -51,7 +64,7 @@ const setMap = (m: string, id: string) => { if (id) s.mapKits.maps[m] = id; else
       <Row v-if="s.general.osd" name="小提示放哪"><select v-model="s.general.osdCorner" aria-label="小提示放哪"><option value="bottomRight">右下角</option><option value="bottomLeft">左下角</option><option value="topRight">右上角</option><option value="topLeft">左上角</option></select></Row>
       <Row name="这个窗口少一点动画" say="电脑卡的时候打开，不影响游戏里的效果"><Sw v-model="s.general.calmUi" label="这个窗口少一点动画" /></Row>
       <Row name="不同素材调到差不多响"><Sw v-model="s.volume.normalize" label="不同素材调到差不多响" /></Row>
-      <Row name="版本"><small>{{ ui.version }}</small></Row>
+      <Row name="版本" :say="up?.step.type === 'failed' && !up.version ? up.step.why : ''"><small>{{ ui.version }}</small><button v-if="up" class="btn" :disabled="up.step.type === 'checking' || up.step.type === 'getting'" @click="look">{{ up.step.type === 'checking' ? '正在看…' : '看看有没有新版' }}</button></Row>
     </section>
     <section v-else-if="ui.setTab === 'keys'" class="pane list"><Row v-for="u in uses" :key="u.name" :name="u.name" :say="u.on ? '' : '这个功能现在关着'"><KeyPick :model-value="u.get()" :label="u.name" clear @update:model-value="u.set($event)" /></Row></section>
     <template v-else-if="ui.setTab === 'backup'">

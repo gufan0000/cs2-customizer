@@ -4,6 +4,7 @@ import { emit } from './core';
 import { DEFAULTS } from './defaults';
 import type { Call } from './gen/Call';
 import type { NowPlaying } from './gen/NowPlaying';
+import type { UpdateInfo } from './gen/UpdateInfo';
 import type { Library } from './gen/Library';
 import type { Pack } from './gen/Pack';
 import type { Settings } from './gen/Settings';
@@ -42,6 +43,7 @@ async function peaks(style: string, levels: number[]) {
 }
 export const log: Call[] = [];
 let playing: NowPlaying | null = null;
+let newer: UpdateInfo = { version: q.has('newer') ? '3.1.0' : null, notes: q.has('newer') ? ['击杀图标支持短视频', '修好了换图后准心偶尔不见'] : [], must: false, canGet: true, page: null, step: { type: q.has('newer') ? 'ready' : 'idle' } };
 export async function call(c: Call): Promise<unknown> {
   log.push(c);
   switch (c.cmd) {
@@ -62,6 +64,8 @@ export async function call(c: Call): Promise<unknown> {
     case 'microphones': return ['麦克风（USB 声卡）'];
     case 'importKit': return snap('朋友的方案', false);
     case 'importCrosshair': return { ...settings.crosshair, color: '#43e8ff' };
+    case 'updateInfo': return newer;
+    case 'update': { const step = (s: UpdateInfo['step']) => { newer = { ...newer, step: s }; emit({ type: 'update', info: newer }); }; if (c.act === 'check') { step({ type: 'checking' }); setTimeout(() => step({ type: newer.version ? 'ready' : 'idle' }), 500); } else if (c.act === 'get') for (let i = 0; i <= 4; i++) setTimeout(() => step(i < 4 ? { type: 'getting', percent: i * 25 } : { type: 'got' }), i * 150); return null; }
     case 'nowPlaying': return playing;
     case 'music': { const l = settings.music.playlists[0]?.songs ?? [], a = c.act, i = a.type === 'play' ? a.index ?? playing?.index ?? 0 : a.type === 'next' ? ((playing?.index ?? 0) + 1) % l.length : a.type === 'prev' ? ((playing?.index ?? 0) + l.length - 1) % l.length : playing?.index ?? 0; playing = l[i] ? { index: i, title: l[i].title, artist: l[i].artist, playing: a.type !== 'pause', atMs: a.type === 'seek' ? a.ms : 0, totalMs: (l[i].seconds || 200) * 1000 } : null; emit({ type: 'music', now: playing }); return null; }
     case 'readSongs': return c.paths.map(path => ({ title: path, artist: '', path, seconds: 180 }));

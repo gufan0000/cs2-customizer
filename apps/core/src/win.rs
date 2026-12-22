@@ -50,6 +50,10 @@ pub fn autostart(on: bool) -> Result<()> {
         }
     }
 }
+pub fn open(file: &Path) -> bool {
+    let file = HSTRING::from(file);
+    unsafe { ShellExecuteW(None, w!("open"), &file, None, None, SW_SHOWNORMAL).0 as usize > 32 }
+}
 pub fn microphones() -> Result<Vec<String>> {
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;

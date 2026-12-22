@@ -48,6 +48,7 @@ enum Msg {
     Probe(Option<cfg::RunningGame>, Option<PathBuf>),
     Key(input::Press),
     Extra(extras::Report),
+    Update(update::Info),
     Show,
     UiExit(u32),
     Quit,
@@ -110,6 +111,7 @@ struct Core {
     screen: Option<Overlay>,
     tools: tools::Tools,
     extras: extras::Extras,
+    update: Option<Arc<update::Updater>>,
     aim: aim::Aim,
     /// 自动换持枪位置：下一次什么时候换。空 = 没在换
     swing: Option<u64>,
@@ -629,6 +631,27 @@ impl Core {
                     json!({"ok":report})
                 })
             }
+            Call::Update { act } => {
+                let (updater, tx) = (self.update.clone(), self.bus.clone());
+                Box::new(move || {
+                    let Some(u) = updater else {
+                        return json!({"err":"这一版不带检查更新，去网站上看"});
+                    };
+                    match act {
+                        UpdateAct::Check => u.check(),
+                        UpdateAct::Get => u.download(),
+                        // 打开前会再核对一遍，几百兆要一会儿，不能占着主循环
+                        UpdateAct::Install => match u.package() {
+                            Ok(file) if win::open(&file) => {
+                                let _ = tx.send(Msg::Quit);
+                            }
+                            Ok(_) => return json!({"err":words::not_updated(update::Why::Launch)}),
+                            Err(e) => return json!({"err":words::not_updated(e)}),
+                        },
+                    }
+                    json!({"ok":null})
+                })
+            }
             Call::RenameStyle { shelf, from, to } => self.restyle(shelf, from, Some(to)),
             Call::RemoveStyle { shelf, name } => self.restyle(shelf, name, None),
             Call::ReadSongs { paths } => {
@@ -697,7 +720,12 @@ impl Core {
             | Call::Import { .. }
             | Call::RenameStyle { .. }
             | Call::RemoveStyle { .. }
+            | Call::Update { .. }
             | Call::ReadSongs { .. } => unreachable!(),
+            Call::UpdateInfo => {
+                let info = self.update.as_ref().map(|u| words::update(u.info()));
+                Ok(json!(info))
+            }
             Call::Recent => Ok(json!(self.recent)),
             Call::Snapshots => Ok(json!(self.data.store.snapshots())),
             Call::TakeSnapshot { name } => Ok(json!(self
@@ -820,7 +848,7 @@ impl Core {
                 let name = name.ok_or("找不到这套方案，可能已经删掉了")?.name;
                 let s = store.load_snapshot(&id).map_err(|e| words::io(&e))?;
                 let file = ::settings::export_kit(&name, &s);
-                fs::write(path, file).map_err(|e| words::file_io(&e))?;
+                ::settings::write_file(path.as_ref(), &file).map_err(|e| words::file_io(&e))?;
                 Ok(Value::Null)
             }
             Call::ImportKit { path } => {
@@ -831,7 +859,7 @@ impl Core {
             }
             Call::ExportCrosshair { path } => {
                 let file = ::settings::export_xchr(&self.brain.s.crosshair);
-                fs::write(path, file).map_err(|e| words::file_io(&e))?;
+                ::settings::write_file(path.as_ref(), &file).map_err(|e| words::file_io(&e))?;
                 Ok(Value::Null)
             }
             Call::ImportCrosshair { path } => {
@@ -894,6 +922,9 @@ impl Core {
             }
             Msg::Key(p) => self.key(p, now),
             Msg::Extra(r) => self.extra(r),
+            Msg::Update(i) => self.push(Push::Update {
+                info: words::update(i),
+            }),
             Msg::Show => self.show(),
             Msg::UiExit(pid) if self.ui.as_ref().is_some_and(|u| u.pid == pid) => {
                 let ui = self.ui.take().unwrap();
@@ -916,7 +947,9 @@ impl Core {
                 if ::settings::replace_style(&mut s, shelf, &from, to.as_deref()) > 0
                     && self.set(self.data.store.get().0, s, now, None).is_err()
                 {
-                    log(&self.data.dir, "restyle_failed")
+                    log(&self.data.dir, "restyle_failed");
+                    let text = format!("「{from}」改好了，但设置没存上，去它的页面重新选一次");
+                    self.push(Push::Say { text })
                 }
                 self.look();
                 self.audio.preload(self.brain.paths());
@@ -1015,16 +1048,17 @@ impl Core {
             thread::sleep(Duration::from_millis(1850));
             std::process::exit(1)
         });
-        // 先松开开麦键
-        drop(self.extras);
+        // 留在玩家电脑上的东西先还原，慢的放最后
+        self.extras.stop_board();
         self.audio.clear();
         self.game
             .color(format!("cl_hud_color {}\n", self.brain.s.hud.base), now());
         self.game.write_color(now());
-        // 先放开画面，再写回灵敏度
         drop(self.tools);
         drop(self.screen);
         drop(self.audio);
+        drop(self.extras);
+        drop(self.update);
         drop(self.ui);
         log(&self.data.dir, "exit");
         if let Some(tx) = ack {
@@ -1125,6 +1159,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let tools = tools::Tools::new((!test).then(|| bus.clone()));
     let aim = aim::Aim::new(&data.dir);
     let extras = extras::Extras::new(data.dir.clone(), (!test).then(|| bus.clone()));
+    // 地址在打正式版时才填：主接口和备用接口，空格隔开。没填就从不联网
+    let urls = option_env!("FANPAI_UPDATE_URLS").and_then(|v| v.split_once(' '));
+    let update = urls.filter(|_| !test).and_then(|(a, b)| {
+        let bus = bus.clone();
+        let on = move |i| {
+            let _ = bus.try_send(Msg::Update(i));
+        };
+        let urls = [a.into(), b.into()];
+        update::Updater::start(urls, env!("CARGO_PKG_VERSION"), &data.dir, on).ok()
+    });
     let mut core = Core {
         data,
         roots,
@@ -1140,6 +1184,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         audio,
         tools,
         extras,
+        update: update.map(Arc::new),
         aim,
         song: None,
         swing: None,

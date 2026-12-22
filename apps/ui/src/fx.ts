@@ -148,8 +148,8 @@ export class Fx {
   /* 击杀图标。t 传 9 就是定格 */
   emblem(x, n, t, al, sc, f, head, style = this.icon) {
     if (style) {
-      const s = sheet(style, n, head, () => this.wake()); if (!s) return;
-      const still = t === 9, i = still ? Math.floor(s.frames * .6) : Math.min(s.frames - 1, Math.floor(t * (this.fps || s.fps))), k = (still ? Math.min(340 / s.w, 300 / s.h) : 1) * sc;
+      const still = t === 9, s = sheet(style, n, head, () => this.wake(), still); if (!s) return;
+      const i = still ? Math.floor(s.frames * .6) : Math.min(s.frames - 1, Math.floor(t * (this.fps || s.fps))), k = (still ? Math.min(340 / s.w, 300 / s.h) : 1) * sc;
       x.globalCompositeOperation = 'source-over'; x.globalAlpha = al; x.drawImage(s.img, (i % s.cols) * s.w, Math.floor(i / s.cols) * s.h, s.w, s.h, -s.w * k / 2, -s.h * k / 2, s.w * k, s.h * k); x.globalAlpha = 1; return;
     }
     const E = v => 1 - (1 - Math.min(1, Math.max(0, v))) ** 4, land = E(t / .2), five = n >= 5, spin = five ? (1 - E(t / .9)) * -2.6 : (1 - E(t / .5)) * -.5, k = sc * (1 + .16 * Math.exp(-t * 9) * Math.cos(t * 30));

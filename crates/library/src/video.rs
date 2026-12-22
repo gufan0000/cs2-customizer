@@ -120,14 +120,18 @@ unsafe fn decode_video(p: &Path) -> io::Result<Output> {
         t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
         r.SetCurrentMediaType(STREAM, None, &t)?;
     }
-    let current = r.GetCurrentMediaType(STREAM)?;
-    if current.GetUINT64(&MF_MT_FRAME_SIZE)? != size {
-        return Err(invalid());
-    }
-    let stride = current
-        .GetUINT32(&MF_MT_DEFAULT_STRIDE)
-        .map(|v| v as i32)
-        .unwrap_or(-(w as i32) * 4);
+    let mut current = r.GetCurrentMediaType(STREAM)?;
+    // 解码器常把画面补到 16 的倍数，1080 行会变成 1088 行，多出来的裁掉
+    let layout = |t: &IMFMediaType| -> io::Result<(u32, u32, i32)> {
+        let full = t.GetUINT64(&MF_MT_FRAME_SIZE)?;
+        let (fw, fh) = ((full >> 32) as u32, full as u32);
+        if fw < w || fh < h || fw - w > 64 || fh - h > 64 {
+            return Err(invalid());
+        }
+        let stride = t.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|v| v as i32);
+        Ok((fw, fh, stride.unwrap_or(-(fw as i32) * 4)))
+    };
+    let (mut fw, mut fh, mut stride) = layout(&current)?;
     let mut sheet = RgbaImage::new(tw * meta.cols, th * meta.rows);
     let mut n = 0;
     let mut key = None;
@@ -142,13 +146,15 @@ unsafe fn decode_video(p: &Path) -> io::Result<Output> {
             Some(&mut time),
             Some(&mut sample),
         )?;
-        if flags
-            & (MF_SOURCE_READERF_ERROR.0
-                | MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0
-                | MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED.0) as u32
+        if flags & (MF_SOURCE_READERF_ERROR.0 | MF_SOURCE_READERF_NATIVEMEDIATYPECHANGED.0) as u32
             != 0
         {
             return Err(invalid());
+        }
+        // 解出第一帧时才知道实际补了几行
+        if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
+            current = r.GetCurrentMediaType(STREAM)?;
+            (fw, fh, stride) = layout(&current)?;
         }
         if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
             break;
@@ -161,7 +167,10 @@ unsafe fn decode_video(p: &Path) -> io::Result<Output> {
         if !wanted(n) {
             continue;
         }
-        let mut frame = pixels(&sample, w, h, stride, alpha)?;
+        let mut frame = pixels(&sample, fw, fh, stride, alpha)?;
+        if (fw, fh) != (w, h) {
+            frame = imageops::crop_imm(&frame, 0, 0, w, h).to_image()
+        }
         if (tw, th) != (w, h) {
             frame = imageops::resize(&frame, tw, th, imageops::FilterType::Triangle)
         }

@@ -6,12 +6,13 @@ import type { Library } from './gen/Library';
 import type { LegacyReport } from './gen/LegacyReport';
 import type { Settings } from './gen/Settings';
 import type { Status } from './gen/Status';
+import type { UpdateInfo } from './gen/UpdateInfo';
 import type { PageId, SetTab } from './catalog';
 
 export const s = reactive({}) as Settings;
 export const status = reactive({}) as Status;
 export const lib = reactive<Library>({ sounds: [], icons: [], flashImages: [] });
-export const ui = reactive({ ready: false, lost: false, version: '', page: 'home' as PageId, setTab: 'general' as SetTab, step: 1, menu: false, help: null as string | null, imported: null as LegacyReport | null });
+export const ui = reactive({ ready: false, lost: false, version: '', page: 'home' as PageId, setTab: 'general' as SetTab, step: 1, menu: false, help: null as string | null, imported: null as LegacyReport | null, update: null as UpdateInfo | null });
 
 const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v));
 let rev = 0;
@@ -46,8 +47,8 @@ function push() {
       // 核心那边已经是别的样子了：拿最新的回来，别把别处的改动盖掉
       const h = await call<Hello>({ cmd: 'hello' });
       rev = h.rev;
-      saved = known = JSON.stringify(h.settings);
       put(h.settings);
+      saved = known = JSON.stringify(s);
       toast(typeof e === 'string' ? e : '没改成，已经换回软件里现在的设置');
     }
   });
@@ -96,10 +97,12 @@ export async function start() {
     if (p.type === 'status') Object.assign(status, p.status);
     else if (p.type === 'libraryChanged') void refreshLib();
     else if (p.type === 'say') toast(p.text);
+    else if (p.type === 'update') ui.update = p.info;
     else if (p.type === 'settings' && p.rev > rev && JSON.stringify(s) === saved) {
       rev = p.rev;
-      saved = known = JSON.stringify(p.settings);
       put(copy(p.settings));
+      // 要按自己这份来记：核心两条路送来的字段顺序不一样，会当成又改过
+      saved = known = JSON.stringify(s);
     }
   });
   const h = await call<Hello>({ cmd: 'hello' });
@@ -111,6 +114,7 @@ export async function start() {
   ui.imported = h.imported;
   ui.page = s.general.onboarded ? 'home' : 'guide';
   await refreshLib();
+  ui.update = await call<UpdateInfo | null>({ cmd: 'updateInfo' }).catch(() => null);
   watch(s, () => { clearTimeout(timer); timer = window.setTimeout(flush, 200); }, { deep: true });
   addEventListener('pagehide', () => void flush());
   ui.ready = true;

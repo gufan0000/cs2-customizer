@@ -205,7 +205,7 @@ impl State {
                         self.cooldown = now + 5000;
                     }
                     self.phase = Phase::Visible(now);
-                    self.feed = (self.s.platform == "douyin").then_some(now + 9000);
+                    self.feed = Some(now + 9000);
                     return Action::Opened;
                 }
                 _ => {}

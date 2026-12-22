@@ -354,7 +354,10 @@ impl<D: Backend> Worker<D> {
                 self.dev.wake();
             }
         }
-        if self.key.state.due(now) {
+        let k = &self.key.state;
+        // 上次没松开的，每次检查设备时再松一次
+        let stuck = k.held && !k.talking && k.deadline().is_none() && now >= self.probe_at;
+        if stuck || k.due(now) {
             self.release()
         }
         if self.s.on && now >= self.probe_at {

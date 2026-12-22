@@ -21,6 +21,7 @@ magnifier = { path = "../../crates/magnifier" }
 player = { path = "../../crates/player" }
 board = { path = "../../crates/board" }
 afterlife = { path = "../../crates/afterlife" }
+update = { path = "../../crates/update" }
 serde.workspace = true
 serde_json.workspace = true
 windows = { workspace = true, features = [

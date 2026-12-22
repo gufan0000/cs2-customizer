@@ -2,7 +2,7 @@
 import { inApp } from './core';
 
 export interface Sheet { img: HTMLImageElement; w: number; h: number; frames: number; cols: number; fps: number; hold: number }
-const got = new Map<string, Sheet | null>();
+const got = new Map<string, Sheet | null | 'wait'>();
 const base = (style: string) => (inApp ? `http://fan.localhost/icon/${encodeURIComponent(style)}/` : 'local/');
 
 async function load(style: string, name: string): Promise<Sheet | null> {
@@ -22,16 +22,18 @@ async function load(style: string, name: string): Promise<Sheet | null> {
     return null;
   }
 }
-/** 还没加载好就先返回空，好了会叫 done */
-export function sheet(style: string, n: number, head: boolean, done: () => void): Sheet | null {
+/** 还没加载好就先返回空，好了会叫 done。lower：没有这一档就往下找，给缩略图用 */
+export function sheet(style: string, n: number, head: boolean, done: () => void, lower = false): Sheet | null {
   const want = [head ? `${n}hs` : '', String(n)].filter(Boolean);
+  if (lower) while (--n) want.push(String(n));
   for (const name of want) {
     const k = `${style}/${name}`, v = got.get(k);
-    if (v) return v;
+    if (v && v !== 'wait') return v;
     if (v === undefined) {
-      got.set(k, null);
-      void load(style, name).then(r => { got.set(k, r); if (r) { done(); ready.forEach(f => f()); } });
+      got.set(k, 'wait');
+      void load(style, name).then(r => { got.set(k, r); if (r || lower) { done(); ready.forEach(f => f()); } });
     }
+    if (lower && got.get(k) === 'wait') return null;
   }
   return null;
 }

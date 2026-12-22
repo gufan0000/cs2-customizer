@@ -192,8 +192,10 @@ impl Job {
             IsProcessInJob(*proc, Some(*self.handle), &mut yes).is_ok() && yes.as_bool()
         }
     }
-    fn mute(&self, mute: bool) -> windows::core::Result<()> {
+    /// 返回找到几路声音
+    fn mute(&self, mute: bool) -> windows::core::Result<u32> {
         unsafe {
+            let mut found = 0;
             let devices: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
             let list = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
@@ -219,10 +221,11 @@ impl Job {
                     {
                         ctrl.cast::<ISimpleAudioVolume>()?
                             .SetMute(mute, std::ptr::null())?;
+                        found += 1;
                     }
                 }
             }
-            Ok(())
+            Ok(found)
         }
     }
 }
@@ -232,7 +235,8 @@ pub(super) struct Browser {
     job: Option<Job>,
     hwnd: HWND,
     com: bool,
-    adjust: bool,
+    /// 刚打开，还没补过静音；里面是要不要调抖音的画面
+    adjust: Option<bool>,
     pending: Option<super::feed::Adjustment>,
 }
 
@@ -246,7 +250,7 @@ impl Browser {
             job: None,
             hwnd: HWND::default(),
             com: false,
-            adjust: false,
+            adjust: None,
             pending: None,
         }
     }
@@ -272,7 +276,7 @@ impl Backend for Browser {
                 self.com = true;
             }
             self.job = Some(Job::start(&self.profile, s)?);
-            self.adjust = s.platform == "douyin";
+            self.adjust = Some(s.platform == "douyin");
             return Ok(false);
         }
         let job = self.job.as_ref().unwrap();
@@ -301,7 +305,11 @@ impl Backend for Browser {
         let pause = window::media(job, h, 47);
         let mute = job.mute(true).map_err(|_| Why::Audio);
         window::hide(job, h)?;
-        pause.and(mute)
+        // 一路都没找到，说明它可能待会儿才出声，留着就没人管了
+        if mute? == 0 {
+            self.close()
+        }
+        pause
     }
     fn close(&mut self) {
         self.pending = None;
@@ -311,6 +319,8 @@ impl Backend for Browser {
                     if IsWindowVisible(self.hwnd).as_bool() {
                         let _ = window::hide(&job, self.hwnd);
                     }
+                    // Windows 会按程序记住静音，不还原的话玩家自己的浏览器也没声音
+                    let _ = job.mute(false);
                     if window::owned(&job, self.hwnd)
                         && PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok()
                     {
@@ -323,9 +333,11 @@ impl Backend for Browser {
         }
     }
     fn feed(&mut self) {
-        if std::mem::take(&mut self.adjust) {
+        if let Some(tune) = self.adjust.take() {
             if let Some(job) = &self.job {
-                if window::owned(job, self.hwnd) {
+                // 上次没来得及还原的静音，这时声音已经建好了
+                let _ = job.mute(false);
+                if tune && window::owned(job, self.hwnd) {
                     self.pending = super::feed::adjust(&self.profile, job);
                 }
             }

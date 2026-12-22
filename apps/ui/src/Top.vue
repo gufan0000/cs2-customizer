@@ -14,6 +14,7 @@ const live = computed(() => (status.game?.connected ? 'CS2 已连接' : status.g
     <nav id="nav" aria-label="主导航"><button v-for="[k, n, d] in NAV" :key="k" :class="{ m: k === 'dir' }" :aria-current="(k === 'dir' ? inDir : ui.page === k) ? 'page' : undefined" @click="k === 'dir' ? (ui.menu = !ui.menu) : go(k)"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="d" /></svg>{{ n }}</button></nav>
     <Search />
     <button id="undo" class="ic" :disabled="!canUndo" aria-label="撤销上一步" title="撤销（Ctrl+Z）" @click="undo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5L3 10l5 5M3 10h11a6 6 0 010 12h-3" /></svg></button>
+    <button v-if="ui.update?.version || ui.update?.must" class="btn newer" @click="go('set', 'general')">{{ ui.update.version ? '有新版' : '要更新' }}</button>
     <button class="live" :class="{ off: !status.game?.connected }" @click="ui.help = ''"><i></i><b>{{ live }}</b><span>没反应？</span></button>
     <WinButtons />
   </header>

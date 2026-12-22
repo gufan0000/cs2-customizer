@@ -10,7 +10,7 @@ mod store;
 pub use legacy::{import_kits, import_legacy};
 pub use normalize::normalize;
 use std::{env, path::PathBuf};
-pub use store::{Opened, SetError, Store};
+pub use store::{write_file, Opened, SetError, Store};
 
 fn directory(key: &str, name: &str) -> PathBuf {
     env::var_os(key)

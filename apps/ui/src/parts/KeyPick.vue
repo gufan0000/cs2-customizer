@@ -23,5 +23,5 @@ function start() {
 onBeforeUnmount(stop);
 </script>
 <template>
-  <span class="kp"><small v-if="clash.length" class="clash">和「{{ clash[0] }}」用了同一个键</small><button class="key" :class="{ warn: clash.length, wait }" :aria-label="`${label}：${wait ? '等你按键' : keyName(v)}，点一下更换`" @click="start">{{ wait ? '按一个键，Esc 取消' : keyName(v) }}</button><button v-if="clear && v" class="ic sm" :aria-label="`${label}：不用按键`" title="不用按键" @click="v = null">×</button></span>
+  <span class="kp" :class="{ bad: clash.length }"><small v-if="clash.length" class="clash">和「{{ clash[0] }}」用了同一个键</small><button class="key" :class="{ warn: clash.length, wait }" :aria-label="`${label}：${wait ? '等你按键' : keyName(v)}，点一下更换`" @click="start">{{ wait ? '按一个键，Esc 取消' : keyName(v) }}</button><button v-if="clear && v" class="ic sm" :aria-label="`${label}：不用按键`" title="不用按键" @click="v = null">×</button></span>
 </template>

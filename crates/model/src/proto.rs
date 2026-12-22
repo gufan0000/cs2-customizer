@@ -115,6 +115,11 @@ pub enum Call {
     ImportCrosshair {
         path: String,
     },
+    /// 回 `UpdateInfo`；这一版不带检查更新时回空
+    UpdateInfo,
+    Update {
+        act: UpdateAct,
+    },
     /// 打开或收起短视频窗口，看看放的位置合不合适
     TryAfterlife {
         on: bool,
@@ -166,6 +171,45 @@ pub struct BoardStatus {
     pub microphone: Option<String>,
     /// 正在往队友那边送声音
     pub talking: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub enum UpdateAct {
+    Check,
+    Get,
+    /// 打开下好的安装包，然后软件自己退出
+    Install,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub enum UpdateStep {
+    Idle,
+    Checking,
+    Ready,
+    Getting { percent: u8 },
+    Got,
+    Failed { why: String },
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub struct UpdateInfo {
+    /// 有新版才有
+    pub version: Option<String>,
+    pub notes: Vec<String>,
+    /// 现在这一版不能再用了，或者这次必须更新
+    pub must: bool,
+    /// 能在软件里直接下；否则只能去 `page`
+    pub can_get: bool,
+    pub page: Option<String>,
+    pub step: UpdateStep,
 }
 
 /// 素材库里的哪一类
@@ -302,6 +346,9 @@ pub enum Push {
     /// 界面上冒一句话
     Say {
         text: String,
+    },
+    Update {
+        info: UpdateInfo,
     },
 }
 

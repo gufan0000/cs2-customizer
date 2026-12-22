@@ -341,7 +341,10 @@ pub fn normalize(s: &mut Settings) -> Vec<String> {
     let a = &mut s.afterlife;
     check!(
         a.platform,
-        matches!(a.platform.as_str(), "douyin" | "bilibili" | "kuaishou" | "custom"),
+        matches!(
+            a.platform.as_str(),
+            "douyin" | "bilibili" | "kuaishou" | "custom"
+        ),
         "douyin".into(),
         "视频平台"
     );

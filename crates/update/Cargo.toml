@@ -1,0 +1,11 @@
+[package]
+name = "update"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Networking_WinHttp", "Win32_Security_Cryptography", "Win32_UI_Shell",
+] }

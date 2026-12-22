@@ -3,5 +3,6 @@ import type { GameEvent } from "./GameEvent";
 import type { NowPlaying } from "./NowPlaying";
 import type { Settings } from "./Settings";
 import type { Status } from "./Status";
+import type { UpdateInfo } from "./UpdateInfo";
 
-export type Push = { "type": "settings", rev: number, settings: Settings, } | { "type": "status", status: Status, } | { "type": "event", event: GameEvent, } | { "type": "libraryChanged" } | { "type": "music", now: NowPlaying | null, } | { "type": "say", text: string, };
+export type Push = { "type": "settings", rev: number, settings: Settings, } | { "type": "status", status: Status, } | { "type": "event", event: GameEvent, } | { "type": "libraryChanged" } | { "type": "music", now: NowPlaying | null, } | { "type": "say", text: string, } | { "type": "update", info: UpdateInfo, };

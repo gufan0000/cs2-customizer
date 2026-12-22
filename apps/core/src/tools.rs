@@ -101,7 +101,10 @@ impl Tools {
                 .ok();
             }
             let Some(k) = &self.keys else { return false };
-            k.watch(&want);
+            if k.watch(&want).len() == want.len() {
+                self.watching.clear();
+                return false;
+            }
         }
         self.watching = want;
         true
