@@ -7,6 +7,7 @@ on:
   pull_request:
     branches: [next]
   workflow_dispatch:
+# 和本机用同一版 Rust，不然排版规则会对不上；本机升级时一起改
 permissions:
   contents: read
 concurrency:
@@ -25,7 +26,7 @@ jobs:
             ~/.cargo/registry
             target
           key: core-${{ hashFiles('Cargo.lock') }}
-      - run: rustup toolchain install stable --profile minimal -c clippy -c rustfmt && rustup default stable
+      - run: rustup toolchain install 1.94.0 --profile minimal -c clippy -c rustfmt && rustup default 1.94.0
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
@@ -47,6 +48,6 @@ jobs:
           key: ui-${{ hashFiles('apps/ui/src-tauri/Cargo.lock') }}
       - run: npm ci && npm run build
         working-directory: apps/ui
-      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: rustup toolchain install 1.94.0 --profile minimal && rustup default 1.94.0
       - run: cargo build --locked
         working-directory: apps/ui/src-tauri
