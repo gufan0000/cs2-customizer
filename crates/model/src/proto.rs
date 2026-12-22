@@ -1,0 +1,232 @@
+//! 核心和界面之间的约定。走命名管道，一行一个 JSON。
+//! 界面发 `{"id":1,"call":{...Call}}`，核心回 `{"id":1,"ok":...}` 或 `{"id":1,"err":"给人看的话"}`；
+//! 核心主动推 `{"push":{...Push}}`。
+use crate::{event::*, settings::Settings};
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+pub const PIPE_NAME: &str = r"\\.\pipe\fanpai-core";
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub enum Call {
+    /// 回 `Hello`，之后开始收推送
+    Hello,
+    /// 整份替换。界面自己算好新的一份发过来；`base` 对不上核心现在的版本号就拒绝，界面重取再改
+    SetSettings {
+        base: u32,
+        settings: Box<Settings>,
+    },
+    /// 试听或试看，不要求功能开着
+    Preview {
+        what: Preview,
+    },
+    StopPreview,
+    /// 回 `Library`
+    Library,
+    /// 拖进来的文件或文件夹。回 `ImportReport`
+    Import {
+        paths: Vec<String>,
+    },
+    /// 回 `Vec<Snapshot>`，新的在前
+    Snapshots,
+    TakeSnapshot {
+        name: String,
+    },
+    /// 恢复前自动再存一份，所以恢复也能反悔
+    RestoreSnapshot {
+        id: String,
+    },
+    /// 自助排查。回 `Diagnosis`
+    Diagnose,
+    /// 重新写好游戏里的配置文件
+    RepairGame,
+    /// 最近发生的事和有没有出声。回 `Vec<LogLine>`
+    Recent,
+    /// 界面准备退出整个软件
+    Quit,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub enum Preview {
+    /// 按现在的设置演一次击杀：声音、语音照放
+    Kill {
+        streak: u32,
+        headshot: bool,
+        weapon: Option<String>,
+    },
+    /// 单放一个风格的一个声音
+    Sound {
+        kind: SoundKind,
+        style: String,
+        weapon: Option<String>,
+        level: u32,
+    },
+    Cue {
+        cue: Cue,
+        style: String,
+    },
+    Test,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub enum SoundKind {
+    Kill,
+    Voice,
+    Gun,
+    Switch,
+    Reload,
+    Death,
+    Grenade,
+    Cue,
+    Flash,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub struct Hello {
+    pub version: String,
+    pub rev: u32,
+    pub settings: Settings,
+    pub status: Status,
+    /// 第一次打开，且找到了旧版的设置并搬了过来
+    pub imported: Option<LegacyReport>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub struct LegacyReport {
+    /// 搬过来几项设置
+    pub settings: u32,
+    /// 新版没有对应的旧设置，原样留底
+    pub kept: Vec<String>,
+    /// 值不对、改用默认的，一条一句给人看的话
+    pub notes: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub struct Status {
+    pub game: GameState,
+    pub game_running: bool,
+    /// 找到的 CS2 目录
+    pub game_dir: Option<String>,
+    /// 游戏里的配置文件装好了没有
+    pub game_files_ok: bool,
+    /// 文件写好了，但 CS2 是在那之前打开的，要重开才生效
+    pub game_needs_restart: bool,
+    pub output_device: Option<String>,
+    pub gsi_port: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub enum Push {
+    /// 设置变了（可能是别处改的，比如按地图换方案）
+    Settings {
+        rev: u32,
+        settings: Box<Settings>,
+    },
+    Status {
+        status: Box<Status>,
+    },
+    Event {
+        event: GameEvent,
+    },
+    LibraryChanged,
+}
+
+/// 一个装好的风格
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub struct Pack {
+    pub kind: SoundKind,
+    pub name: String,
+    /// 只给某把枪用的风格；空 = 通用
+    pub weapon: Option<String>,
+    /// 有哪几档连杀（1～5），没有分档的为空
+    pub levels: Vec<u32>,
+    pub headshot: bool,
+    pub files: u32,
+    /// 能给哪些提示音用；只有 `Cue` 类有
+    pub cues: Vec<Cue>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub struct Library {
+    pub sounds: Vec<Pack>,
+    pub icons: Vec<String>,
+    pub flash_images: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub struct ImportReport {
+    /// 装好的，一条一句：「击杀音效：塑水」
+    pub done: Vec<String>,
+    /// 没装的和原因
+    pub skipped: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub struct Snapshot {
+    pub id: String,
+    pub name: String,
+    /// Unix 秒
+    pub at: u32,
+    /// 软件自动存的
+    pub auto: bool,
+}
+
+/// 一项检查。`ok` 之外的都要能让人照着做
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub struct Check {
+    pub id: String,
+    pub ok: bool,
+    /// 现在是什么情况
+    pub now: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub struct Diagnosis {
+    pub checks: Vec<Check>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub struct LogLine {
+    /// Unix 毫秒
+    pub at: f64,
+    pub what: String,
+    /// 结果：放了什么，或者为什么没放
+    pub result: String,
+    pub played: bool,
+}

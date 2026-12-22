@@ -1,0 +1,19 @@
+[package]
+name = "fanpai-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "fanpai-core"
+path = "src/main.rs"
+
+[dependencies]
+model.workspace = true
+engine.workspace = true
+settings.workspace = true
+cfg.workspace = true
+audio.workspace = true
+library.workspace = true
+serde.workspace = true
+serde_json.workspace = true

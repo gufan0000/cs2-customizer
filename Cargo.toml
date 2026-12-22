@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "apps/core"]
+exclude = ["apps/ui"]
+
+[workspace.package]
+version = "3.0.0-dev"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+model = { path = "crates/model" }
+engine = { path = "crates/engine" }
+settings = { path = "crates/settings" }
+cfg = { path = "crates/cfg" }
+audio = { path = "crates/audio" }
+library = { path = "crates/library" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows = "0.62.2"
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 4
+panic = "unwind"
+
+[profile.dev]
+debug = "line-tables-only"
