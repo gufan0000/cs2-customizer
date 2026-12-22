@@ -125,3 +125,8 @@ select,.txt{height:38px;border:1px solid var(--line);border-radius:var(--r);back
 @media(max-height:700px) and (min-width:761px){#dir{padding:2px 0 4px}#dir div{height:28px}#dir h2{padding:6px 16px 0;font-size:13px}}
 @media(max-height:800px) and (min-width:761px){.bigtxt #dir{padding:2px 0 4px}.bigtxt #dir div{height:28px}.bigtxt #dir h2{padding:5px 16px 0;font-size:13px}}
 p,small{text-wrap:pretty}
+/* 放歌 */
+.player{grid-template-columns:auto minmax(0,1fr) minmax(200px,420px);align-items:center;gap:20px}.player .what b,.player .what small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.player .pp{background:var(--ink);color:#0a090c;border-radius:50%}.player .pp:hover{background:#fff}.player .pp svg{width:22px;height:22px;stroke-width:3;stroke:#0a090c}
+.seek{display:grid;grid-template-columns:auto 1fr auto;gap:12px;align-items:center;font:600 17px/1 var(--num);font-variant-numeric:tabular-nums}
+.tune .pick{flex:1;min-width:0;text-align:left;align-self:stretch;overflow:hidden;text-overflow:ellipsis}.tune .pick small{display:block}.tune.on .pick{color:var(--b);font-weight:700}.tune:hover{background:var(--up)}
+@media(max-width:1080px){.player{grid-template-columns:auto minmax(0,1fr)}.seek{grid-column:1/-1}}

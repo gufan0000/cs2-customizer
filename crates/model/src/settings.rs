@@ -415,7 +415,7 @@ group!(Music {
     fade_out_ms: u32 = 500,
     playlists: Vec<Playlist> = Default::default(),
     current: Option<String> = None,
-    /// 游戏里显示小播放条
+    /// 换歌时在游戏角落里说一声
     show_bar: bool = true,
 });
 
