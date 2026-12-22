@@ -6,7 +6,7 @@ import type { SoundKind } from '../gen/SoundKind';
 import type { StylePick } from '../gen/StylePick';
 import type { Volumes } from '../gen/Volumes';
 import { play, styles } from '../sound';
-import { edit, go, lib, s } from '../store';
+import { edit, go, lib, s, ui } from '../store';
 import Bars from './Bars.vue';
 import Guns from './Guns.vue';
 import Slide from './Slide.vue';
@@ -15,6 +15,7 @@ const p = defineProps<{ kind: SoundKind; model: StylePick; vol: keyof Omit<Volum
 const emit = defineEmits<{ sel: [string[]] }>();
 const sel = ref<string[]>([]);
 watch(sel, v => emit('sel', v));
+watch(() => ui.seek, k => { if (k?.gun && !p.skip?.includes(k.gun)) sel.value = [k.gun]; }, { immediate: true });
 const first = computed(() => sel.value[0] ?? null);
 const names = computed(() => styles(p.kind, first.value ?? undefined));
 const of = (id: string) => (id in p.model.perWeapon ? p.model.perWeapon[id] ?? null : p.model.style);

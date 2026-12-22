@@ -89,6 +89,11 @@ impl Output {
             self.preview_voice = false;
         }
     }
+    pub fn duck(&self, duck: audio::Duck) {
+        if let Some(d) = &self.ducker {
+            d.shot(duck)
+        }
+    }
     pub fn clear(&mut self) {
         if let Some(a) = &self.device {
             a.stop_all()
@@ -154,8 +159,8 @@ impl Output {
                 repeat: s.repeat,
                 fade_in_ms: 0,
             });
-            if let (Some(d), Some(duck)) = (&self.ducker, s.duck) {
-                d.shot(duck)
+            if let Some(duck) = s.duck {
+                self.duck(duck)
             }
         }
         Ok(clip)

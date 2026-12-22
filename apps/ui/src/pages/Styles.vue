@@ -33,7 +33,7 @@ const to = one('to', s.gunSound.duckTo), hold = one('holdMs', 240);
       </section>
     </template>
     <StyleBlock v-else-if="fn === 'voice'" kind="voice" :model="s.killVoice" vol="killVoice" what="击杀语音" />
-    <template v-else>
+    <template v-else-if="fn === 'gun'">
       <StyleBlock kind="gun" :model="s.gunSound" vol="gunSound" what="枪声" :skip="NADE" @sel="sel = $event" />
       <section class="pane">
         <Row name="压低游戏原本的枪声" say="不压低的话，两种枪声会叠在一起"><Sw v-model="s.gunSound.duck" label="压低游戏原本的枪声" /></Row>

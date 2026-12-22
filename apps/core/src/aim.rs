@@ -119,6 +119,27 @@ fn load(roots: &[PathBuf], map: &str, team: Team) -> Places {
     out
 }
 
+pub fn maps(roots: &[PathBuf]) -> Vec<model::AimMap> {
+    let names: std::collections::BTreeSet<_> = roots
+        .iter()
+        .flat_map(|r| dirs(&r.join("utility_guides")))
+        .map(|(name, _)| name)
+        .collect();
+    names
+        .into_iter()
+        .filter_map(|map| {
+            // 两队都能看到的公用图只算一次，同名但分阵营的图各算一次。
+            let spots = [Team::T, Team::Ct]
+                .into_iter()
+                .flat_map(|side| load(roots, &map, side))
+                .flat_map(|(_, v)| v.into_iter().map(|s| s.images))
+                .collect::<std::collections::HashSet<_>>()
+                .len() as u32;
+            (spots > 0).then_some(model::AimMap { map, spots })
+        })
+        .collect()
+}
+
 impl Aim {
     pub fn new(dir: &Path) -> Self {
         let file = dir.join("aim-used.json");

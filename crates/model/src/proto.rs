@@ -5,10 +5,29 @@ use crate::{event::*, settings::Settings};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub enum Folder {
+    Library,
+    Aim,
+    Logs,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub struct AimMap {
+    pub map: String,
+    pub spots: u32,
+}
+
 /// 实际名字后面还要加登录会话号，见 `pipe_name`
 pub const PIPE_NAME: &str = r"\\.\pipe\fanpai-core";
 /// 核心启动界面时通过这个环境变量把管道全名交过去
 pub const PIPE_ENV: &str = "FANPAI_PIPE";
+/// 界面自己崩掉时的退出码，核心见了会重新开窗
+pub const UI_BROKEN: i32 = 77;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -56,6 +75,11 @@ pub enum Call {
     },
     /// 自助排查。回 `Diagnosis`
     Diagnose,
+    Elevate,
+    OpenFolder {
+        what: Folder,
+    },
+    AimPlaces,
     /// 重新写好游戏里的配置文件
     RepairGame,
     /// 最近发生的事和有没有出声。回 `Vec<LogLine>`
@@ -81,6 +105,12 @@ pub enum Call {
     ReadSongs {
         paths: Vec<String>,
     },
+    /// 从网上下一首歌到本机。`text` 是用户粘贴的一整段，里面有链接就行。
+    /// 下完才回 `Song`，路上推 `Push::Fetching`；同时只下一首
+    FetchSong {
+        text: String,
+    },
+    StopFetch,
     /// 放一下开麦音板的第几个声音，和按了它的键一样
     PlaySlot {
         index: u32,
@@ -284,12 +314,18 @@ pub enum SoundKind {
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "../../../apps/ui/src/gen/")]
 pub struct Hello {
+    /// 软件叫什么
+    pub name: String,
     pub version: String,
     pub rev: u32,
     pub settings: Settings,
     pub status: Status,
     /// 第一次打开，且找到了旧版的设置并搬了过来
     pub imported: Option<LegacyReport>,
+    /// 能直接贴链接的音乐平台。空 = 只认直接的音频链接
+    pub song_sites: Vec<String>,
+    /// 一首现成的歌的链接，歌单空着时给用户先用
+    pub sample_song: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
@@ -349,6 +385,10 @@ pub enum Push {
     },
     Update {
         info: UpdateInfo,
+    },
+    /// 正在下的歌下到百分之几
+    Fetching {
+        percent: u8,
     },
 }
 

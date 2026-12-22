@@ -4,11 +4,14 @@ members = ["crates/*", "apps/core"]
 exclude = ["apps/ui"]
 
 [workspace.package]
-version = "3.0.0-dev"
+version = "3.0.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
+net = { path = "crates/net" }
+songs = { path = "crates/songs" }
+player = { path = "crates/player" }
 model = { path = "crates/model" }
 engine = { path = "crates/engine" }
 settings = { path = "crates/settings" }

@@ -5,7 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+net.workspace = true
 serde_json.workspace = true
 windows = { workspace = true, features = [
-    "Win32_Networking_WinHttp", "Win32_Security_Cryptography", "Win32_UI_Shell",
+    "Win32_Security_Cryptography", "Win32_UI_Shell",
 ] }

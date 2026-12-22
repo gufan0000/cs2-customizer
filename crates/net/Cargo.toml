@@ -1,0 +1,8 @@
+[package]
+name = "net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+windows = { workspace = true, features = ["Win32_Networking_WinHttp", "Win32_UI_Shell"] }

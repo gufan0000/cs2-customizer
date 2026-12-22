@@ -1,6 +1,6 @@
 [package]
 name = "fanpai-ui"
-version = "3.0.0-dev"
+version = "3.0.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 
@@ -15,6 +15,7 @@ rfd = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = [] }
+webview2-com = "0.39"
 windows = { version = "0.62.2", features = ["Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [features]

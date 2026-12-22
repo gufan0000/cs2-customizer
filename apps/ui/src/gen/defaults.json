@@ -45,6 +45,7 @@
     },
     "cues": {
       "death": null,
+      "deathDuck": false,
       "grenades": {},
       "lowHealthBelow": 20,
       "lowHealthEveryMs": 5000,

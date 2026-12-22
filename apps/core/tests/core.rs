@@ -375,3 +375,88 @@ fn invalid_cfg_debounce_and_bounded_history() {
         .all(|line| line["played"] == false));
     f.quit();
 }
+
+#[test]
+fn folders_places_logs_and_diagnosis() {
+    let mut f = Fixture::new();
+    let mut h = f.start();
+    assert!(f.raw(b"{\"cmd\":\"elevate\"}\n")["err"].is_string());
+    for what in ["aim", "library", "logs"] {
+        f.call(json!({"cmd":"openFolder","what":what}));
+    }
+    let root = f.dir.join("library/utility_guides");
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 9);
+    assert_eq!(f.call(json!({"cmd":"aimPlaces"})), json!([]));
+    for side in ["T", "CT", ""] {
+        let dir = root.join("de_mirage").join(side);
+        assert!(dir.is_dir());
+        let dir = dir.join("A");
+        fs::create_dir(&dir).unwrap();
+        for file in ["烟_站位.jpg", "烟_瞄准.PNG", "火_站位.jpeg"] {
+            fs::write(dir.join(file), []).unwrap();
+        }
+    }
+    // 同名的公用烟被两队自己的烟盖住，公用火则只算一次。
+    fs::write(root.join("de_mirage/A/火_瞄准.jpg"), []).unwrap();
+    assert_eq!(
+        f.call(json!({"cmd":"aimPlaces"})),
+        json!([{"map":"de_mirage","spots":3}])
+    );
+    let file = f.dir.join("logs/detail.log");
+    let port = h["status"]["gsiPort"].as_u64().unwrap();
+    f.gsi(port, 0, 100);
+    f.gsi(port, 1, 100);
+    wait(|| {
+        (!f.call(json!({"cmd":"recent"}))
+            .as_array()
+            .unwrap()
+            .is_empty())
+        .then_some(())
+    });
+    assert!(!file.exists());
+    h["settings"]["general"]["debugLog"] = json!(true);
+    h["settings"]["killSound"] = json!({"on":true,"style":"CF"});
+    f.set(&h);
+    let missing = || {
+        f.call(json!({"cmd":"diagnose"}))["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["id"] == "missing")
+    };
+    assert!(missing());
+    fs::write(f.dir.join("copy-pending"), []).unwrap();
+    assert!(!missing());
+    f.gsi(port, 2, 100);
+    let text = wait(|| {
+        fs::read_to_string(&file)
+            .ok()
+            .filter(|s| s.contains("双杀"))
+    });
+    assert!(!text.contains("fixture") && !text.contains("steamid"));
+    assert!(text
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse::<u64>()
+        .is_ok());
+    f.quit();
+}
+
+#[test]
+fn guard_waits_for_the_right_process() {
+    let mut f = Fixture::new();
+    f.start();
+    let pid = f.child.as_ref().unwrap().id();
+    let mut guard = f
+        .command()
+        .arg("--guard")
+        .arg(pid.to_string())
+        .arg(&f.dir)
+        .spawn()
+        .unwrap();
+    thread::sleep(Duration::from_millis(150));
+    assert!(guard.try_wait().unwrap().is_none());
+    f.kill();
+    assert!(wait(|| guard.try_wait().unwrap()).success());
+}

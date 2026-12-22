@@ -6,7 +6,7 @@ import { crossSvg } from './cross';
 import { fx, iconLook, mount, stage } from './stage';
 import { s, ui } from './store';
 
-const gl = ref<HTMLCanvasElement>(), two = ref<HTMLCanvasElement>(), shout = ref<HTMLElement>(), size = ref([innerWidth, innerHeight]), up = ref(false);
+const gl = ref<HTMLCanvasElement>(), two = ref<HTMLCanvasElement>(), shout = ref<HTMLElement>(), xh = ref<SVGElement>(), size = ref([innerWidth, innerHeight]), up = ref(false);
 const on = computed(() => STAGE.includes(ui.page)), look = computed(() => on.value && !['home', 'guide'].includes(ui.page));
 const calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
 /** 画面里准心和图标的位置：避开左边的功能表和右边的设置栏 */
@@ -41,6 +41,16 @@ watch(() => stage.beat, () => {
   e.getAnimations().forEach(x => x.cancel());
   if (ui.page !== 'guide') e.animate([{ opacity: 0, transform: 'translate(120px,-50%) scale(1.5)', easing: 'cubic-bezier(.1,.9,.2,1)' }, { opacity: 1, transform: 'translate(0,-50%) scale(1)', offset: 0.12 }, { opacity: 1, transform: 'translate(-8px,-50%) scale(1)', offset: 0.82, easing: 'ease-in' }, { opacity: 0, transform: 'translate(-60px,-50%) scale(.96)' }], { duration: fx.hold + 250 });
 });
+// 准心杀人时的动画，只求看得出是哪一种；游戏里的由核心画
+const T = 'translate(-50%,-50%)', K = (...v: string[]) => v.map(x => ({ transform: `${T} ${x}` }));
+const KILLS: Record<string, Keyframe[]> = {
+  pulse: K('scale(1)', 'scale(1.7)', 'scale(1)'), multiPulse: K('scale(1)', 'scale(1.6)', 'scale(1)', 'scale(1.4)', 'scale(1)', 'scale(1.2)', 'scale(1)'), rotate: K('rotate(0)', 'rotate(180deg)'),
+  shake: K('translate(0)', 'translate(5px,-4px)', 'translate(-5px,3px)', 'translate(3px,4px)', 'translate(0)'), explosion: K('scale(1)', 'scale(2.6)', 'scale(1)'), shatter: K('scale(1) rotate(0)', 'scale(2) rotate(40deg)', 'scale(1) rotate(0)'),
+  xOverlay: K('rotate(0) scale(1)', 'rotate(45deg) scale(1.5)', 'rotate(0) scale(1)'), xFlash: K('rotate(45deg) scale(1.4)', 'rotate(45deg) scale(1)', 'rotate(0)'),
+  rainbowWave: [{ filter: 'hue-rotate(0)' }, { filter: 'hue-rotate(360deg)' }], neonWave: [{ filter: 'none' }, { filter: 'drop-shadow(0 0 10px #fff) drop-shadow(0 0 22px var(--a))' }, { filter: 'none' }],
+};
+watch(() => stage.hit, n => { const k = KILLS[s.crosshair.onKill]; if (n && k && cross.value && !calm) xh.value?.animate(k, { duration: 420, easing: 'ease-out' }); });
+watch(() => s.crosshair.onKill, () => { const k = KILLS[s.crosshair.onKill]; if (k && ui.page === 'crosshair' && !calm) xh.value?.animate(k, { duration: 420, easing: 'ease-out' }); });
 watch(() => ui.page, () => { fx.em = null; stage.feed = []; shout.value?.getAnimations().forEach(x => x.cancel()); });
 const resize = () => (size.value = [innerWidth, innerHeight]);
 onMounted(async () => {
@@ -55,7 +65,7 @@ onBeforeUnmount(() => removeEventListener('resize', resize));
   <canvas id="gl" ref="gl" aria-hidden="true"></canvas>
   <canvas id="fx" ref="two" aria-hidden="true"></canvas>
   <div id="stage" :class="{ off: !on }" aria-hidden="true">
-    <svg id="xh" viewBox="-100 -100 200 200" :style="{ left: at.cx * 100 + '%', top: at.cy * 100 + '%' }" v-html="cross"></svg>
+    <svg id="xh" ref="xh" :class="ui.page === 'crosshair' && !calm && s.crosshair.motion !== 'none' ? 'm-' + s.crosshair.motion : ''" viewBox="-100 -100 200 200" :style="{ left: at.cx * 100 + '%', top: at.cy * 100 + '%' }" v-html="cross"></svg>
     <div id="shout" ref="shout"></div>
     <div id="feed" :style="{ right: look && !at.sm ? at.pw + 16 + 'px' : '' }"><div v-for="f in stage.feed" :key="f.id">你<svg viewBox="0 0 120 30"><path d="M0 12h46v-3h8V4h30v5h6l24 3 6 14-12 2-10-9H76l-5 9h-9l3-9H46v-3H0z" /></svg>{{ f.who }}</div></div>
     <div v-if="ui.page !== 'guide'" id="hud" :style="{ '--hud': hud, left: (at.sm ? 16 : at.L + 4) + 'px', top: at.sm ? '38vh' : '82px' }"><span>100<small>生命</small></span><span>30<small>/ 120</small></span></div>

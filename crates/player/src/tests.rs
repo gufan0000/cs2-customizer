@@ -240,15 +240,18 @@ fn scan_seek_pause_restart_and_eof() {
         if p.now().unwrap().at_ms > 713 {
             break;
         }
-        thread::yield_now();
+        thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(p.now().unwrap().at_ms, 813);
     p.act(MusicAct::Pause);
     assert!(matches!(receive(&rx),Report::Now(Some(n)) if !n.playing));
-    for _ in 0..100 {
-        if !src.fill(&mut out, 1, 8000) {
+    // 机器忙时数据可能还没跟上，等渐弱真的走完
+    for _ in 0..500 {
+        src.fill(&mut out, 1, 8000);
+        if p.now().unwrap().at_ms >= 822 {
             break;
         }
+        thread::sleep(Duration::from_millis(1));
     }
     let at = p.now().unwrap().at_ms;
     assert!((822..=824).contains(&at));

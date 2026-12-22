@@ -4,9 +4,15 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+name = "fanpai_core"
+
 [[bin]]
 name = "fanpai-core"
 path = "src/main.rs"
+
+[build-dependencies]
+tauri-winres = "0.3"
 
 [dependencies]
 model.workspace = true
@@ -22,6 +28,7 @@ player = { path = "../../crates/player" }
 board = { path = "../../crates/board" }
 afterlife = { path = "../../crates/afterlife" }
 update = { path = "../../crates/update" }
+songs = { path = "../../crates/songs" }
 serde.workspace = true
 serde_json.workspace = true
 windows = { workspace = true, features = [

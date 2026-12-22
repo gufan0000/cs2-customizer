@@ -1,0 +1,11 @@
+[package]
+name = "songs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+net.workspace = true
+player.workspace = true
+serde.workspace = true
+serde_json.workspace = true

@@ -35,7 +35,7 @@ async function save() { await flush(); const path = await chooseSave('我的准�
   <Pane fn="crosshair" part="crosshair">
     <span>挑一个现成的</span>
     <div class="crs"><button v-for="[n, v] in READY" :key="n" :aria-pressed="is(v)" @click="use(v)"><svg viewBox="-32 -32 64 64" aria-hidden="true" v-html="crossSvg({ ...x, ...v, opacity: 1 })"></svg>{{ n }}</button><button :aria-pressed="x.shape === 'custom'" @click="use({ shape: 'custom' })"><svg viewBox="-32 -32 64 64" aria-hidden="true"><path d="M-14 12l3-10L6-15l7 7-17 17z" fill="none" stroke="currentColor" stroke-width="3" /></svg>自己画</button></div>
-    <Draw v-if="x.shape === 'custom'" v-model="s.crosshair.custom" />
+    <Draw v-if="x.shape === 'custom'" v-model="s.crosshair.custom" /><p v-if="x.shape === 'custom' && !x.dot && !x.custom.some(r => r.includes('1'))" class="note no">现在是空的，游戏里什么都看不到。点几个格子画出你的准心。</p>
     <Row name="颜色"><Dots v-model="s.crosshair.color" label="准心颜色" /></Row>
     <Slide v-if="x.shape !== 'custom' && x.shape !== 'dot'" v-model="s.crosshair.size" name="大小" :min="1" :max="60" /><Slide v-else v-model="s.crosshair.thickness" name="大小" :min="1" :max="20" />
     <div class="bar"><button class="btn" @click="paste">贴分享码</button><button class="btn" @click="share">复制分享码</button></div><div class="bar"><button class="lnk end" @click="load">打开准心文件</button><button class="lnk end" @click="save">存成准心文件</button></div>

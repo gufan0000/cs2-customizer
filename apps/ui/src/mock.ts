@@ -42,12 +42,13 @@ async function peaks(style: string, levels: number[]) {
   }));
 }
 export const log: Call[] = [];
+let stop = false;
 let playing: NowPlaying | null = null;
 let newer: UpdateInfo = { version: q.has('newer') ? '3.1.0' : null, notes: q.has('newer') ? ['击杀图标支持短视频', '修好了换图后准心偶尔不见'] : [], must: false, canGet: true, page: null, step: { type: q.has('newer') ? 'ready' : 'idle' } };
 export async function call(c: Call): Promise<unknown> {
   log.push(c);
   switch (c.cmd) {
-    case 'hello': return { version: '开发预览', rev, settings: structuredClone(settings), imported: q.has('imported') ? { settings: 214, kept: [], notes: ['「死亡音效」原来那套素材不见了，先换成不出声'] } : null, status: { game: { connected: !q.has('off'), map: null, mode: null, phase: 'none', round: 0, team: null, alive: true, spectating: false, health: 100, weapon: null, weaponClass: null, streak: 0, bombPlanted: false, inMenu: true }, gameRunning: true, gameDir: q.has('nogame') ? null : 'D:\\Steam\\steamapps\\common\\Counter-Strike Global Offensive', gameFilesOk: true, gameNeedsRestart: false, outputDevice: '耳机', gsiPort: 3000 } };
+    case 'hello': return { name: q.has('open') ? 'CS2 Customizer' : '帆派助手', version: '开发预览', songSites: q.has('open') ? [] : ['网易云', '酷狗', 'B 站'], sampleSong: q.has('open') ? null : 'https://sample', rev, settings: structuredClone(settings), imported: q.has('imported') ? { settings: 214, kept: [], notes: ['「死亡音效」原来那套素材不见了，先换成不出声'] } : null, status: { game: { connected: !q.has('off'), map: null, mode: null, phase: 'none', round: 0, team: null, alive: true, spectating: false, health: 100, weapon: null, weaponClass: null, streak: 0, bombPlanted: false, inMenu: true }, gameRunning: true, gameDir: q.has('nogame') ? null : 'D:\\Steam\\steamapps\\common\\Counter-Strike Global Offensive', gameFilesOk: true, gameNeedsRestart: false, outputDevice: '耳机', gsiPort: 3000 } };
     case 'setSettings': if (c.base !== rev) throw '设置刚在别处改过，已经换成最新的'; put(structuredClone(c.settings)); return rev;
     case 'library': return library;
     case 'preview': { const w = c.what; if (w.type === 'kill') { if (settings.killSound.on && settings.killSound.style) void sound(settings.killSound.style, w.streak, settings.volume.master * settings.volume.killSound).catch(() => {}); } else if (w.type === 'sound') void sound(w.style, w.level, settings.volume.master).catch(() => {}); return null; }
@@ -69,6 +70,9 @@ export async function call(c: Call): Promise<unknown> {
     case 'nowPlaying': return playing;
     case 'music': { const l = settings.music.playlists[0]?.songs ?? [], a = c.act, i = a.type === 'play' ? a.index ?? playing?.index ?? 0 : a.type === 'next' ? ((playing?.index ?? 0) + 1) % l.length : a.type === 'prev' ? ((playing?.index ?? 0) + l.length - 1) % l.length : playing?.index ?? 0; playing = l[i] ? { index: i, title: l[i].title, artist: l[i].artist, playing: a.type !== 'pause', atMs: a.type === 'seek' ? a.ms : 0, totalMs: (l[i].seconds || 200) * 1000 } : null; emit({ type: 'music', now: playing }); return null; }
     case 'readSongs': return c.paths.map(path => ({ title: path, artist: '', path, seconds: 180 }));
+    case 'fetchSong': { stop = false; for (let i = 0; i <= 100; i += 4) { if (stop) throw '已经停下了'; emit({ type: 'fetching', percent: i }); await new Promise(r => setTimeout(r, 90)); } if (!/https?:/.test(c.text)) throw '没认出歌的链接。在音乐软件里点「分享 › 复制链接」，再粘贴过来'; return { title: '下载来的歌', artist: '某某', path: 'C:\\歌.mp3', seconds: 215 }; }
+    case 'aimPlaces': return q.has('noaim') ? [] : [{ map: 'de_mirage', spots: 12 }, { map: 'de_inferno', spots: 5 }];
+    case 'stopFetch': stop = true; return null;
     case 'board': return { cable: !q.has('nocable'), microphone: '麦克风（USB 声卡）', talking: false };
     default: return null;
   }

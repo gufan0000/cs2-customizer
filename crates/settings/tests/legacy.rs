@@ -290,3 +290,10 @@ fn unset_melee_follows_guns() {
     assert!(!s.kill_sound.per_weapon.contains_key("knife"));
     assert_eq!(s.kill_sound.per_weapon["deagle"], None);
 }
+
+#[test]
+fn death_duck_without_audio() {
+    let (s, _) = import_legacy(&json!({"death_sound_enabled":true,"death_sound_style":"0"}));
+    assert!(s.cues.on && s.cues.death_duck && s.cues.death.is_none());
+    assert!(!Settings::default().cues.death_duck);
+}

@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import { choose } from '../core';
 import { call } from '../core';
 import { kitNow } from '../kits';
 import { kill } from '../stage';
 import { flush, go, s, status, toast, ui } from '../store';
 import KitGrid from '../parts/KitGrid.vue';
+const files = ref(false);
 const STEPS = ['连上游戏', '挑一套', '进游戏'], kit = computed(() => kitNow(s));
 async function pick() { const [d] = await choose(true); if (d) { s.general.gameDir = d; await flush(); } }
 async function step(n: number) {
@@ -22,7 +23,8 @@ function done() { s.general.onboarded = true; go('home'); kill(5, { who: 'Finn' 
     <template v-if="ui.step === 1">
       <h1>{{ ui.imported ? '以前的设置都搬过来了' : '先连上 CS2' }}</h1>
       <p v-if="ui.imported">一共搬了 {{ ui.imported.settings }} 项，声音和图标正在后台搬，不用等。旧版软件和它的文件没有动。<template v-if="ui.imported.notes.length"><br />{{ ui.imported.notes[0] }}<template v-if="ui.imported.notes.length > 1">，另外还有 {{ ui.imported.notes.length - 1 }} 处小调整</template></template></p>
-      <p v-else-if="status.gameDir">软件已经自动找到游戏，需要的文件也会帮你放好。你什么都不用做。</p>
+      <p v-else-if="status.gameDir">软件已经自动找到游戏，需要的文件也会帮你放好。你什么都不用做。<br /><button class="lnk" :aria-expanded="files" @click="files = !files">会放哪些文件？</button></p>
+      <ul v-if="files" class="notes"><li>一个让 CS2 把血量、击杀这些消息发给软件的文件，这是 Valve 官方留的接口。</li><li>几个 fanpai 开头的配置文件，换视角、改血量颜色时用。</li><li>在 autoexec.cfg 末尾加一行，原来的内容不动，另外留一份备份。</li><li>不想放就点「跳过，直接用」。</li></ul>
       <p v-else>没有自动找到 CS2。点下面的按钮，选它的安装文件夹。</p>
       <div v-if="status.gameDir" class="found"><b>找到 CS2 了</b><small>位置不对？<button class="lnk" @click="pick">自己选文件夹</button></small></div>
       <div class="bar"><button v-if="!status.gameDir" class="btn go big" @click="pick">选 CS2 文件夹</button><button v-else class="btn go big" @click="step(ui.imported ? 3 : 2)">下一步</button><button class="lnk" @click="done">跳过，直接用</button></div>

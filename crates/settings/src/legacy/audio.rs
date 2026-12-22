@@ -112,6 +112,7 @@ pub(super) fn convert(r: &mut Reader, s: &mut Settings) {
     let round = r.get("round_sound_enabled", false);
     let bomb = r.get("c4_sound_enabled", false);
     let health = r.get("health_warning_enabled", false);
+    c.death_duck = death;
     c.on = death || grenade || round || bomb || health;
     c.low_health_below = r.get("health_warning_threshold", 20);
     c.low_health_every_ms = r.seconds("health_warning_cooldown", 5000);

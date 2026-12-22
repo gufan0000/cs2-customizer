@@ -5,7 +5,7 @@ export type Cues = { on: boolean,
 /**
  * 被击杀
  */
-death: string | null, 
+death: string | null, deathDuck: boolean, 
 /**
  * 键是 `Cue`；没有这一项 = 不出声
  */

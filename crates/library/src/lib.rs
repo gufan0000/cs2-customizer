@@ -454,6 +454,20 @@ impl Library {
             }
         }
     }
+    pub fn has_style(&self, kind: SoundKind, weapon: Option<&str>, style: &str) -> bool {
+        let Some(banks) = self.banks.get(&kind) else {
+            return false;
+        };
+        let has = |w: &str| banks.get(id(w)).is_some_and(|b| b.contains_key(style));
+        match weapon {
+            Some(w) if has(w) => true,
+            _ if matches!(kind, Kill | Voice) => {
+                has("") || style == "default" && self.fallback.contains_key(&kind)
+            }
+            Some(_) => false,
+            None => banks.values().any(|b| b.contains_key(style)),
+        }
+    }
     pub fn summary(&self) -> model::Library {
         let mut out = model::Library {
             icons: self.icons.keys().cloned().collect(),

@@ -4,6 +4,7 @@ import type { SetTab } from '../catalog';
 import { call, choose, chooseSave, openUrl } from '../core';
 import type { UpdateAct } from '../gen/UpdateAct';
 import { DEFAULTS } from '../defaults';
+import type { Diagnosis } from '../gen/Diagnosis';
 import type { LogLine } from '../gen/LogLine';
 import type { Settings } from '../gen/Settings';
 import type { Snapshot } from '../gen/Snapshot';
@@ -36,10 +37,20 @@ async function back(x: Snapshot) { await flush(); try { await call({ cmd: 'resto
 async function give(x: Snapshot) { const path = await chooseSave(`${x.name}.fanpai`); if (path) try { await call({ cmd: 'exportKit', id: x.id, path }); toast('存成文件了，发给朋友，拖进软件就能用'); } catch (e) { toast(typeof e === 'string' ? e : '没存成'); } }
 async function get() { const [path] = await choose(); if (path) try { const k = await call<Snapshot>({ cmd: 'importKit', path }); await load(); toast(`收到「${k.name}」，点「换成这份」就能用`); } catch (e) { toast(typeof e === 'string' ? e : '这个文件不是方案'); } }
 async function drop(x: Snapshot) { if (sure.value !== x.id) { sure.value = x.id; return; } await call({ cmd: 'deleteSnapshot', id: x.id }).catch(() => {}); sure.value = ''; await load(); }
-const factory = () => edit(() => { const d: Settings = structuredClone(DEFAULTS); const keep = { gameDir: s.general.gameDir, steamId: s.general.steamId, gsiPort: s.general.gsiPort, onboarded: true }; const all = d as unknown as Record<string, unknown>; delete all.hudRule; for (const k in all) (s as unknown as Record<string, unknown>)[k] = all[k]; Object.assign(s.general, keep); }, '全部恢复成刚装好的样子');
+async function factory() { await flush(); try { await call({ cmd: 'takeSnapshot', name: '恢复默认之前' }); } catch (e) { return toast(typeof e === 'string' ? e : '没存下现在的样子，先不恢复'); } wipe(); await load(); }
+const wipe = () => edit(() => { const d: Settings = structuredClone(DEFAULTS); const keep = { gameDir: s.general.gameDir, steamId: s.general.steamId, gsiPort: s.general.gsiPort, onboarded: true }; const all = d as unknown as Record<string, unknown>; delete all.hudRule; for (const k in all) (s as unknown as Record<string, unknown>)[k] = all[k]; Object.assign(s.general, keep); }, '全部恢复成刚装好的样子');
+async function copy() {
+  const d = await call<Diagnosis>({ cmd: 'diagnose' }).catch(() => null);
+  await loadLogs();
+  const lines = [`${ui.name} ${ui.version}`, ...(d?.checks.filter(c => c.id !== 'game_dir').map(c => `${c.ok ? '正常' : '有问题'}  ${c.now}`) ?? ['没查出结果']), '', ...logs.value.slice(0, 40).map(l => `${clock(l.at)}  ${l.what}  ${l.result}`)];
+  await navigator.clipboard.writeText(lines.join('\n')).then(() => toast('复制好了，直接粘贴给帮你的人。里面没有账号和文件位置'), () => toast('没复制成，再点一次'));
+}
 async function dir() { const [d] = await choose(true); if (d) { s.general.gameDir = d; await flush(); } }
 async function repair() { try { await call({ cmd: 'repairGame' }); toast('重新装好了。CS2 开着的话，关掉重开一次'); } catch (e) { toast(typeof e === 'string' ? e : '没装成，先把 CS2 关掉再试'); } }
 const MAPS = [['de_mirage', 'Mirage'], ['de_dust2', 'Dust II'], ['de_inferno', 'Inferno'], ['de_nuke', 'Nuke'], ['de_ancient', 'Ancient'], ['de_anubis', 'Anubis'], ['de_overpass', 'Overpass'], ['de_train', 'Train'], ['de_vertigo', 'Vertigo']];
+const maps = computed(() => [...MAPS, ...Object.keys(s.mapKits.maps).filter(m => !MAPS.some(x => x[0] === m)).map(m => [m, m])]);
+const other = ref('');
+function addMap() { const m = other.value.trim().toLowerCase(); if (/^\w+$/.test(m) && mine.value.length) { setMap(m, mine.value[0].id); other.value = ''; } else toast('地图名是英文的，比如 de_cache，在控制台里能看到'); }
 const mine = computed(() => snaps.value.filter(x => !x.auto));
 const setMap = (m: string, id: string) => { if (id) s.mapKits.maps[m] = id; else delete s.mapKits.maps[m]; };
 </script>
@@ -70,10 +81,10 @@ const setMap = (m: string, id: string) => { if (id) s.mapKits.maps[m] = id; else
     <template v-else-if="ui.setTab === 'backup'">
       <section class="pane"><h2>存一份现在的设置</h2><form class="bar" @submit.prevent="save"><input v-model="name" class="txt wide" type="text" maxlength="24" placeholder="起个名字，比如「上分用」" aria-label="给这一份起个名字" /><button class="btn go">存下来</button><button type="button" class="btn" @click="get">打开朋友给的方案</button></form></section>
       <section class="pane list"><Row v-for="x in snaps" :key="x.id" :name="x.name" :say="when(x.at) + (x.auto ? '，自动存的' : '')"><button class="btn" @click="back(x)">换成这份</button><button v-if="!x.auto" class="btn" @click="give(x)">发给朋友</button><button class="btn" :class="{ danger: sure === x.id }" @click="drop(x)">{{ sure === x.id ? '真的删掉' : '删除' }}</button></Row><p v-if="!snaps.length" class="note">还没有存过。每次大改之前，软件也会自动存一份。</p></section>
-      <section class="pane list"><Row name="按地图自动换" say="进到哪张图，就换成你给它选的那份"><Sw v-model="s.mapKits.on" label="按地图自动换" /></Row><template v-if="s.mapKits.on"><p v-if="!mine.length" class="note">先在上面存几份，才能给地图选。</p><template v-else><Row v-for="[m, n] in MAPS" :key="m" :name="n"><select :value="s.mapKits.maps[m] ?? ''" :aria-label="`${n} 用哪一份`" @change="setMap(m, ($event.target as HTMLSelectElement).value)"><option value="">不换</option><option v-for="x in mine" :key="x.id" :value="x.id">{{ x.name }}</option></select></Row></template></template></section>
-      <section class="pane list"><Row name="全部恢复成刚装好的样子" say="恢复后还能撤销"><button class="btn" @click="factory">恢复默认</button></Row></section>
+      <section class="pane list"><Row name="按地图自动换" say="进到哪张图，就换成你给它选的那份"><Sw v-model="s.mapKits.on" label="按地图自动换" /></Row><template v-if="s.mapKits.on"><p v-if="!mine.length" class="note">先在上面存几份，才能给地图选。</p><template v-else><Row v-for="[m, n] in maps" :key="m" :name="n"><select :value="s.mapKits.maps[m] ?? ''" :aria-label="`${n} 用哪一份`" @change="setMap(m, ($event.target as HTMLSelectElement).value)"><option value="">不换</option><option v-for="x in mine" :key="x.id" :value="x.id">{{ x.name }}</option></select></Row><form class="row" @submit.prevent="addMap"><span>别的地图</span><input v-model="other" class="txt" type="text" maxlength="40" placeholder="de_cache" aria-label="别的地图的名字" /><button class="btn" :disabled="!other.trim()">加上</button></form></template></template></section>
+      <section class="pane list"><Row name="全部恢复成刚装好的样子" say="现在的样子会先存一份，后悔了能换回来"><button class="btn" @click="factory">恢复默认</button></Row></section>
     </template>
-    <template v-else>
+    <template v-else-if="ui.setTab === 'check'">
       <section class="pane list">
         <Row name="没声音、没特效？" say="说一下哪里不对，软件帮你找原因"><button class="btn go" @click="ui.help = ''">帮我查</button></Row>
         <Row name="游戏数据" :say="status.game?.connected ? '软件正在收到 CS2 的消息' : '打开 CS2 进一局就会有'"><small>{{ status.game?.connected ? '正常' : '还没收到' }}</small></Row>
@@ -81,7 +92,7 @@ const setMap = (m: string, id: string) => { if (id) s.mapKits.maps[m] = id; else
         <Row name="声音从哪里出" :say="status.outputDevice ?? '没有找到耳机或音箱'"><button class="btn" @click="play({ type: 'test' })">放测试音</button></Row>
       </section>
       <section class="pane list"><div class="bar sp"><h2>最近发生的事</h2><button class="btn" @click="loadLogs">刷新</button></div><Row v-for="(l, i) in logs" :key="i" :name="l.what" :say="l.result"><small :class="{ no: !l.played }">{{ clock(l.at) }}</small></Row><p v-if="!logs.length" class="note">进游戏杀几个人，这里会写明每一次放了什么、没放是为什么。</p></section>
-      <section class="pane"><More name="高级"><Slide v-model="s.general.gsiPort" name="接收端口" :min="1024" :max="65535" /><Row name="记详细日志" say="让人帮你查问题时才需要打开"><Sw v-model="s.general.debugLog" label="记详细日志" /></Row></More></section>
+      <section class="pane"><More name="高级"><Row name="把检查结果复制给别人" say="让人帮你看问题时用"><button class="btn" @click="copy">复制</button></Row><Row name="日志文件夹"><button class="btn" @click="call({ cmd: 'openFolder', what: 'logs' }).catch(() => {})">打开</button></Row><Slide v-model="s.general.gsiPort" name="接收端口" :min="1024" :max="65535" /><Row name="记详细日志" say="让人帮你查问题时才需要打开"><Sw v-model="s.general.debugLog" label="记详细日志" /></Row></More></section>
     </template>
   </div>
 </template>

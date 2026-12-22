@@ -141,6 +141,7 @@ group!(Cues {
     on: bool = false,
     /// 被击杀
     death: Option<String> = None,
+    death_duck: bool = false,
     /// 键是 `Cue`；没有这一项 = 不出声
     styles: BTreeMap<Cue, String> = Default::default(),
     /// 键是投掷物的武器 id

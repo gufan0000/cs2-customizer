@@ -1,10 +1,12 @@
 import { rm } from 'node:fs/promises';
 import { defineConfig } from 'vite';
 import vue from '@vitejs/plugin-vue';
+import options from './options';
 
 export default defineConfig({
   plugins: [
     vue(),
+    options(),
     {
       // public/local 不进仓库：scene.jpg 是正式包的底图，其余是开发预览用的试听文件，不能打进去
       name: 'drop-samples',

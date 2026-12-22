@@ -2,12 +2,11 @@ use model::{GunSound, Weapon, WeaponClass::*};
 
 #[derive(Clone, Debug)]
 pub struct Duck {
-    pub weapon: String,
+    peak: (f32, u32),
     pub to: f32,
     pub hold_ms: u32,
     pub attack_ms: u32,
     pub release_ms: u32,
-    pub burst: bool,
 }
 
 struct Shape {
@@ -93,9 +92,23 @@ impl Profile {
 }
 impl Duck {
     pub(crate) fn peak(&self) -> (f32, u32) {
-        let p = profile(&self.weapon);
-        let s = p.select(self.burst);
-        (self.to * (s.peak / s.level) as f32, s.peak_ms)
+        self.peak
+    }
+    pub fn death(s: &GunSound, sound: bool) -> Self {
+        let scale = if sound { 1.6 } else { 1.15 };
+        Self {
+            peak: (0., if sound { 60 } else { 0 }),
+            to: if sound {
+                (s.duck_to * 0.45).clamp(0.05, 0.12)
+            } else {
+                0.
+            },
+            hold_ms: if sound { 300 } else { 260 },
+            attack_ms: 0,
+            release_ms: (f64::from(s.duck_release_ms) * scale)
+                .round_ties_even()
+                .min(2000.) as u32,
+        }
     }
 }
 /// 调用方按 on / duck 开关决定是否发出 shot。
@@ -105,9 +118,10 @@ pub fn duck_for(weapon: &str, s: &GunSound, burst: bool) -> Duck {
     let base = t.and_then(|v| v.to).unwrap_or(s.duck_to).clamp(0., 1.);
     let hold = t.and_then(|v| v.hold_ms).unwrap_or(p.hold);
     let shape = p.select(burst);
+    let to = (base as f64 * shape.level).min(1.) as f32;
     Duck {
-        weapon: weapon.into(),
-        to: (base as f64 * shape.level).min(1.) as f32,
+        peak: (to * (shape.peak / shape.level) as f32, shape.peak_ms),
+        to,
         hold_ms: if burst {
             (hold as f64 * p.extend).round() as u32
         } else {
@@ -115,6 +129,21 @@ pub fn duck_for(weapon: &str, s: &GunSound, burst: bool) -> Duck {
         },
         attack_ms: s.duck_attack_ms.min(2000),
         release_ms: ((s.duck_release_ms.min(2000) as f64 * shape.release) as u32).min(2000),
-        burst,
     }
+}
+
+#[test]
+fn death_envelope() {
+    let mut s = GunSound::default();
+    let d = Duck::death(&s, true);
+    assert_eq!((d.peak(), d.hold_ms, d.release_ms), ((0., 60), 300, 192));
+    assert!((d.to - 0.081).abs() < 0.00001);
+    let d = Duck::death(&s, false);
+    assert_eq!((d.to, d.hold_ms, d.release_ms), (0., 260, 138));
+    s.duck_to = 1.;
+    s.duck_release_ms = 2000;
+    let d = Duck::death(&s, true);
+    assert_eq!((d.to, d.release_ms), (0.12, 2000));
+    s.duck_to = 0.;
+    assert_eq!(Duck::death(&s, true).to, 0.05);
 }

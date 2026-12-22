@@ -127,7 +127,7 @@ pub fn style(e: &library::StyleError) -> String {
 pub fn file(e: &settings::FileError) -> String {
     use settings::FileError as X;
     match e {
-        X::NotOurs => "这个文件不是帆派助手导出的".into(),
+        X::NotOurs => "认不出这个文件，它不是从这个软件里存出来的".into(),
         X::TooNew => "这个文件是新版软件存的，更新软件后再打开".into(),
         X::Broken => "这个文件坏了，或者没传完整。让朋友重新发一次".into(),
         X::Io(e) => file_io(e),
@@ -175,11 +175,29 @@ pub fn not_updated(why: update::Why) -> &'static str {
 pub fn song(why: player::Why) -> &'static str {
     use player::Why as W;
     match why {
-        W::Url => "网上的歌现在还放不了",
+        W::Url => "这首还在网上，去「阵亡后放歌」点它旁边的「下载」",
         W::Open => "找不到这个文件，可能挪走或者删掉了",
         W::Format => "认不出这种格式",
         W::Decode => "文件坏了，放不出来",
     }
+}
+pub fn fetch(why: songs::Why) -> String {
+    use songs::Why as W;
+    match why {
+        W::NotLink => "没认出歌的链接。在音乐软件里点「分享 › 复制链接」，再粘贴过来",
+        W::Unsupported(site) => {
+            return format!("{site}不让别的软件放它的歌。用它自己下载下来，再点「添加自己的歌」")
+        }
+        W::Paid => "这首要会员才能听，换一首",
+        W::Gone => "这首歌已经下架了，换一首",
+        W::Network => "没连上，看看网络，或者过一会儿再试",
+        W::Refused => "这个平台不让下这首。换一首，或者用它自己下载下来，再点「添加自己的歌」",
+        W::TooBig => "这个文件太大了，最多 100 MB",
+        W::NotAudio => "这个链接里不是能放的歌",
+        W::Disk => "存不下来，看看硬盘还有没有空间",
+        W::Stopped => "已经停下了",
+    }
+    .into()
 }
 pub fn board(why: board::Why) -> &'static str {
     use board::Why as W;

@@ -24,6 +24,7 @@ pub struct Game {
     auto: Option<PathBuf>,
     dir: Option<PathBuf>,
     installed: bool,
+    admin: bool,
     started: Option<SystemTime>,
     pub repair_at: Option<u64>,
     pub hud_at: Option<u64>,
@@ -39,6 +40,7 @@ impl Game {
             auto: None,
             dir: None,
             installed: false,
+            admin: false,
             started: None,
             repair_at: None,
             hud_at: None,
@@ -64,21 +66,24 @@ impl Game {
             } else {
                 None
             };
-            let _ = bus.send(Msg::Probe(running, dir));
+            let admin = running.as_ref().is_some_and(crate::win::needs_admin);
+            let _ = bus.send(Msg::Probe(running, dir, admin));
         });
     }
     pub fn probed(
         &mut self,
         running: Option<cfg::RunningGame>,
         auto: Option<PathBuf>,
+        admin: bool,
         s: &Settings,
     ) {
         self.scanning = false;
         if auto.is_some() {
             self.auto = auto
         }
-        self.started = running.map(|r| r.started);
-        self.status.game_running = self.started.is_some();
+        self.admin = admin;
+        self.status.game_running = running.is_some();
+        self.started = running.and_then(|r| r.started);
         self.locate(s);
     }
     fn locate(&mut self, s: &Settings) {
@@ -195,9 +200,16 @@ impl Game {
     }
     pub fn diagnose(&mut self, s: &Settings, data: bool) -> Diagnosis {
         self.locate(s);
-        Diagnosis {
-            checks: words::checks(&self.status, data, s.volume.master),
+        let mut checks = words::checks(&self.status, data, s.volume.master);
+        if self.admin {
+            checks.push(model::Check {
+                id: "admin".into(),
+                ok: false,
+                now: "CS2 是用管理员身份开的，软件收不到你的按键。点下面让软件也用管理员身份重开"
+                    .into(),
+            });
         }
+        Diagnosis { checks }
     }
 }
 pub fn apply(game: &Path, out: &cfg::Output) -> io::Result<()> {
@@ -215,6 +227,29 @@ fn needs_restart(game: &Path, start: SystemTime) -> bool {
 mod tests {
     use super::*;
     use std::time::Duration;
+    #[test]
+    fn admin_diagnosis_tracks_process() {
+        let s = Settings::default();
+        let mut g = Game::new(Some(PathBuf::new()), &s);
+        g.probed(
+            Some(cfg::RunningGame {
+                pid: 1,
+                started: None,
+                exe: None,
+            }),
+            None,
+            true,
+            &s,
+        );
+        assert!(g.status.game_running);
+        assert!(g
+            .diagnose(&s, false)
+            .checks
+            .iter()
+            .any(|v| v.id == "admin" && !v.ok));
+        g.probed(None, None, false, &s);
+        assert!(!g.diagnose(&s, false).checks.iter().any(|v| v.id == "admin"));
+    }
     #[test]
     fn restart_ignores_hud_and_other_runtime_writes() {
         let parent = std::env::current_exe()

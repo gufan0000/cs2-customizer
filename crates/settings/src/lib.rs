@@ -20,10 +20,11 @@ fn directory(key: &str, name: &str) -> PathBuf {
             PathBuf::from(env::var_os("LOCALAPPDATA").unwrap_or_default()).join(name)
         })
 }
-pub fn data_dir() -> PathBuf {
-    directory("FANPAI_DATA_DIR", "FanPai")
+/// `name` 是 `%LOCALAPPDATA%` 下的文件夹，开源版和正式版各用各的
+pub fn data_dir(name: &str) -> PathBuf {
+    directory("FANPAI_DATA_DIR", name)
 }
-pub fn legacy_dir() -> Option<PathBuf> {
-    let dir = directory("FANPAI_CONFIG_DIR", "FanTool");
+pub fn legacy_dir(name: &str) -> Option<PathBuf> {
+    let dir = directory("FANPAI_CONFIG_DIR", name);
     dir.join("config.json").is_file().then_some(dir)
 }

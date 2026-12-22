@@ -3,8 +3,20 @@ import type { LegacyReport } from "./LegacyReport";
 import type { Settings } from "./Settings";
 import type { Status } from "./Status";
 
-export type Hello = { version: string, rev: number, settings: Settings, status: Status, 
+export type Hello = { 
+/**
+ * 软件叫什么
+ */
+name: string, version: string, rev: number, settings: Settings, status: Status, 
 /**
  * 第一次打开，且找到了旧版的设置并搬了过来
  */
-imported: LegacyReport | null, };
+imported: LegacyReport | null, 
+/**
+ * 能直接贴链接的音乐平台。空 = 只认直接的音频链接
+ */
+songSites: Array<string>, 
+/**
+ * 一首现成的歌的链接，歌单空着时给用户先用
+ */
+sampleSong: string | null, };

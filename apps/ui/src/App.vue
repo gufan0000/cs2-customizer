@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, onErrorCaptured, onMounted, ref, watch, watchEffect } from 'vue';
+import { computed, nextTick, onErrorCaptured, onMounted, ref, watch, watchEffect } from 'vue';
 import type { FnId } from './catalog';
 import { DIR } from './catalog';
 import { msg, s, start, ui, undo } from './store';
 import { EFFECTS, css } from './fx';
 import { effectAt, kill, stage, stopShow, visible } from './stage';
+import { inApp } from './core';
+import { box, take } from './take';
 import Stage from './Stage.vue';
 import Top from './Top.vue';
 import Dir from './Dir.vue';
@@ -34,6 +36,7 @@ const page = computed(() => PAGES[ui.page]);
 const isFn = computed(() => DIR.some(([, l]) => l.includes(ui.page as FnId)));
 
 onMounted(async () => {
+  if (inApp) void import('@tauri-apps/api/webview').then(({ getCurrentWebview }) => getCurrentWebview().onDragDropEvent(({ payload: p }) => { box.over = p.type === 'enter' || p.type === 'over'; if (p.type === 'drop' && ui.page !== 'guide') void take(p.paths); }));
   try { await start(); } catch (e) { failed.value = String(e); }
 });
 onErrorCaptured(e => { console.error(e); failed.value = String(e); return false; });
@@ -46,6 +49,17 @@ watchEffect(() => {
   document.body.className = [s.general.bigText && 'bigtxt', ui.page === 'guide' && 'guiding', stage.show && 'show', ui.menu && 'menu'].filter(Boolean).join(' ');
 });
 watch(() => ui.page, () => { stopShow(); main.value?.scrollTo(0, 0); });
+// 从搜索跳过来的：滚到那一项，亮一下
+watch(() => ui.seek, async k => {
+  if (!k) return;
+  await nextTick();
+  await nextTick();
+  const e = [...(main.value?.querySelectorAll<HTMLElement>('.row>span,.sl>span,.fold,.pane>span,h2') ?? [])].find(x => (x.firstChild?.textContent ?? '').trim() === k.name);
+  const t = e?.closest<HTMLElement>('.row,.sl') ?? e;
+  t?.scrollIntoView({ block: 'center' });
+  t?.classList.add('found-it');
+  setTimeout(() => t?.classList.remove('found-it'), 1800);
+});
 
 addEventListener('click', e => { if (stage.show) { stopShow(); e.stopPropagation(); } }, true);
 addEventListener('keydown', e => {
@@ -61,6 +75,7 @@ addEventListener('keydown', e => {
     <Top />
     <Dir v-if="ui.page !== 'guide'" />
     <main id="main" ref="main"><component :is="page" :key="ui.page" v-bind="isFn && page === Styles ? { fn: ui.page } : {}" /></main>
+    <div v-if="box.over && ui.page !== 'lib'" id="dropping"><b>{{ ui.page === 'music' || ui.page === 'board' ? '松手就加进来' : '松手就装' }}</b></div>
     <div id="quit">点一下任意位置，回到设置</div>
     <div id="toast" role="status" :class="{ on: msg.on }">{{ msg.text }}<button v-if="msg.button" :tabindex="msg.on ? 0 : -1" @click="msg.on = false; msg.act()">{{ msg.button }}</button></div>
     <Help v-if="ui.help !== null" />

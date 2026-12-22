@@ -328,12 +328,15 @@ fn connection(id: u64, pipe: &Handle, tx: &Bus) -> Result<()> {
             return listen(id, h, tx);
         }
         quit = matches!(c, Call::Quit);
+        let elevate = matches!(c, Call::Elevate);
         let (reply, rx) = mpsc::sync_channel(1);
         if tx.send(Msg::Request(c, reply)).is_err() {
             return Ok(());
         }
         let Ok(reply) = rx.recv() else { return Ok(()) };
-        serde_json::to_vec(&reply()).unwrap()
+        let result = reply();
+        quit |= elevate && result.get("ok").is_some();
+        serde_json::to_vec(&result).unwrap()
     } else {
         br#"{"err":"bad_request"}"#.to_vec()
     };

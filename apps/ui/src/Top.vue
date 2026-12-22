@@ -10,7 +10,7 @@ const live = computed(() => (status.game?.connected ? 'CS2 已连接' : status.g
 </script>
 <template>
   <header id="top" data-tauri-drag-region>
-    <div class="brand" data-tauri-drag-region><svg viewBox="0 0 30 30" aria-hidden="true"><path fill="#fff" d="M14 2l13 20H14z" /><path fill="var(--a)" d="M12 8v14H3z" /><path fill="var(--b)" d="M2 24h26l-5 4H7z" /></svg>帆派助手</div>
+    <div class="brand" data-tauri-drag-region><svg viewBox="0 0 30 30" aria-hidden="true"><path fill="#fff" d="M14 2l13 20H14z" /><path fill="var(--a)" d="M12 8v14H3z" /><path fill="var(--b)" d="M2 24h26l-5 4H7z" /></svg>{{ ui.name }}</div>
     <nav id="nav" aria-label="主导航"><button v-for="[k, n, d] in NAV" :key="k" :class="{ m: k === 'dir' }" :aria-current="(k === 'dir' ? inDir : ui.page === k) ? 'page' : undefined" @click="k === 'dir' ? (ui.menu = !ui.menu) : go(k)"><svg viewBox="0 0 24 24" aria-hidden="true"><path :d="d" /></svg>{{ n }}</button></nav>
     <Search />
     <button id="undo" class="ic" :disabled="!canUndo" aria-label="撤销上一步" title="撤销（Ctrl+Z）" @click="undo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5L3 10l5 5M3 10h11a6 6 0 010 12h-3" /></svg></button>

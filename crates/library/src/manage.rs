@@ -148,8 +148,19 @@ fn parts(root: &Path, shelf: Shelf, from: &str, to: &str) -> io::Result<Vec<(Pat
 
 fn move_one(src: &Path, dst: &Path) -> io::Result<()> {
     // std::fs::rename 在 Windows 上会覆盖检查后才出现的同名文件。
-    unsafe { MoveFileW(&HSTRING::from(src), &HSTRING::from(dst)) }
-        .map_err(|e| io::Error::from_raw_os_error(e.code().0 & 0xffff))
+    // 刚换上的那一套正被读进内存，或者杀毒软件正在扫，文件夹会有一小会儿动不了
+    let mut left = 15;
+    loop {
+        let e = match unsafe { MoveFileW(&HSTRING::from(src), &HSTRING::from(dst)) } {
+            Ok(()) => return Ok(()),
+            Err(e) => e.code().0 & 0xffff,
+        };
+        if left == 0 || !matches!(e, 5 | 32 | 33) {
+            return Err(io::Error::from_raw_os_error(e));
+        }
+        left -= 1;
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 fn recycle(dir: &Path) -> io::Result<()> {
     let path = std::path::absolute(dir)?;

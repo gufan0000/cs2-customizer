@@ -8,7 +8,7 @@ use std::{
     path::PathBuf,
     process::Command,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,7 @@ use tauri::{
     http::{header, Response, StatusCode},
     Emitter, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
+use webview2_com::{Microsoft::Web::WebView2::Win32::*, ProcessFailedEventHandler};
 use windows::{
     core::{w, HSTRING},
     Win32::{
@@ -125,7 +126,6 @@ struct Size {
 fn data_dir() -> PathBuf {
     std::env::var_os("FANPAI_DATA_DIR")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("FanPai")))
         .unwrap_or_else(std::env::temp_dir)
 }
 fn save_size(w: &tauri::Window) -> Option<()> {
@@ -145,11 +145,38 @@ fn load_size() -> Option<Size> {
     serde_json::from_slice(&std::fs::read(data_dir().join("window.json")).ok()?).ok()
 }
 
+/// 网页那部分是单独的进程，电脑太忙时可能被系统结束掉，不管的话窗口就一直是空的。
+/// 页面没了就重新载入；整个浏览器内核没了，或者一分钟内反复出事，就退出，让核心重新开窗
+fn revive(win: &WebviewWindow) -> tauri::Result<()> {
+    win.with_webview(|v| unsafe {
+        let Ok(view) = v.controller().CoreWebView2() else { return };
+        let mut last: Vec<Instant> = vec![];
+        let handler = ProcessFailedEventHandler::create(Box::new(move |view, args| {
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+            if let Some(a) = args {
+                a.ProcessFailedKind(&mut kind)?;
+            }
+            last.retain(|t| t.elapsed() < Duration::from_secs(60));
+            match (kind, view) {
+                (COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED, Some(view)) if last.len() < 3 => {
+                    last.push(Instant::now());
+                    view.Reload()
+                }
+                (COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED | COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED, _) => std::process::exit(model::UI_BROKEN),
+                _ => Ok(()),
+            }
+        }));
+        let _ = view.add_ProcessFailed(&handler, &mut 0);
+    })
+}
+
 fn main() {
     if std::env::var_os(model::PIPE_ENV).is_none() {
         // 直接点开的：叫醒核心，由它来开窗
         if let Ok(me) = std::env::current_exe() {
-            let _ = Command::new(me.with_file_name("fanpai-core.exe")).creation_flags(CREATE_NO_WINDOW.0).spawn();
+            // 装好以后核心叫软件自己的名字，旧版留下的快捷方式才接得上
+            let core = ["帆派助手.exe", "fanpai-core.exe"].map(|n| me.with_file_name(n)).into_iter().find(|p| p.exists());
+            let _ = core.map(|p| Command::new(p).creation_flags(CREATE_NO_WINDOW.0).spawn());
         }
         return;
     }
@@ -168,7 +195,7 @@ fn main() {
         .setup(|app| {
             let size = load_size().unwrap_or(Size { w: 1280., h: 820., max: false });
             let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
-                .title("帆派助手")
+                .title(std::env::var("FANPAI_NAME").unwrap_or_default())
                 .inner_size(size.w.max(900.), size.h.max(640.))
                 .min_inner_size(900., 640.)
                 .center()
@@ -180,6 +207,7 @@ fn main() {
                 .data_directory(data_dir().join("webview"))
                 .maximized(size.max)
                 .build()?;
+            revive(&win)?;
             let handle = app.handle().clone();
             let _ = thread::Builder::new().name("push".into()).spawn(move || {
                 if let Ok(pipe) = open(r#"{"cmd":"listen"}"#) {

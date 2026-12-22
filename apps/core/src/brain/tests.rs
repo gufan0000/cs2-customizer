@@ -338,3 +338,80 @@ fn zero_cooldown_and_disabled_cues_never_schedule_busy_ticks() {
     assert!(matches!(b.low(&st, 1), Some(Action::Skip(_, "disabled"))));
     assert_eq!(b.low_at, None);
 }
+
+#[test]
+fn death_duck_is_independent_of_playback() {
+    let mut b = fixture();
+    b.s.cues.death_duck = true;
+    assert!(matches!(
+        event(&mut b, E::Death).as_slice(),
+        [Action::Dispatch(_), Action::Duck(_), Action::Play(_)]
+    ));
+    b.s.cues.death = None;
+    assert!(
+        matches!(event(&mut b,E::Death).as_slice(),[Action::Dispatch(_),Action::Duck(d)] if d.to == 0.)
+    );
+    b.s.general.mute_spectating = false;
+    let st = GameState {
+        spectating: true,
+        ..Default::default()
+    };
+    assert!(matches!(
+        b.event(&E::Death, &st, 0).as_slice(),
+        [Action::Dispatch(_)]
+    ));
+    b.s.cues.on = false;
+    assert!(matches!(
+        event(&mut b, E::Death).as_slice(),
+        [Action::Dispatch(_)]
+    ));
+}
+
+#[test]
+fn silent_switch_interrupts_both_groups() {
+    let mut b = fixture();
+    let switch = E::WeaponSwitched {
+        weapon: "ak47".into(),
+        class: WeaponClass::Rifle,
+    };
+    assert!(matches!(
+        event(&mut b, switch.clone()).as_slice(),
+        [Action::Dispatch(_), Action::Play(_)]
+    ));
+    for style in [None, Some("gone".into())] {
+        b.s.switch_sound.style = style;
+        assert!(matches!(
+            event(&mut b, switch.clone()).as_slice(),
+            [
+                Action::Dispatch(_),
+                Action::Stop(Group::Switch),
+                Action::Stop(Group::Reload),
+                Action::Skip(..)
+            ]
+        ));
+    }
+}
+
+#[test]
+fn missing_is_per_enabled_feature() {
+    let mut b = fixture();
+    let mut checks = vec![];
+    b.missing(&mut checks);
+    assert!(checks.is_empty(), "{checks:?}");
+    b.s.gun_sound
+        .per_weapon
+        .insert("awp".into(), Some("G".into()));
+    b.s.gun_sound
+        .per_weapon
+        .insert("glock".into(), Some("gone".into()));
+    b.s.cues.death = Some("lost".into());
+    b.s.kill_icon.on = true;
+    b.s.kill_icon.style = Some("missing".into());
+    b.s.kill_sound.on = false;
+    b.s.kill_sound.style = Some("off".into());
+    b.missing(&mut checks);
+    assert_eq!(checks.len(), 3);
+    assert!(checks
+        .iter()
+        .all(|c| !c.ok && c.id == "missing" && !c.now.contains("off")));
+}

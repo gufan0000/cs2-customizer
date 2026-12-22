@@ -24,9 +24,9 @@ use windows::{
     },
 };
 
-pub fn autostart(on: bool) -> Result<()> {
+pub fn autostart(name: &str, on: bool) -> Result<()> {
     let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-    let value = w!("FanTool帆派助手");
+    let value = &HSTRING::from(name);
     unsafe {
         if on {
             let exe = env::current_exe().map_err(|_| Error::from_thread())?;
@@ -92,11 +92,17 @@ pub struct Ui {
     pub pending_show: bool,
 }
 impl Ui {
-    pub fn launch(exe: &Path, pipe: &str, tx: Bus) -> Result<Self> {
+    pub fn launch(exe: &Path, pipe: &str, name: &str, dir: &Path, tx: Bus) -> Result<Self> {
         let mut vars: Vec<_> = env::vars_os()
-            .filter(|(k, _)| !k.eq_ignore_ascii_case(model::PIPE_ENV))
+            .filter(|(k, _)| {
+                !k.eq_ignore_ascii_case(model::PIPE_ENV)
+                    && !k.eq_ignore_ascii_case("FANPAI_DATA_DIR")
+                    && !k.eq_ignore_ascii_case("FANPAI_NAME")
+            })
             .collect();
         vars.push((model::PIPE_ENV.into(), pipe.into()));
+        vars.push(("FANPAI_DATA_DIR".into(), dir.into()));
+        vars.push(("FANPAI_NAME".into(), name.into()));
         vars.sort_by_cached_key(|(k, _)| k.to_string_lossy().to_uppercase());
         let mut block = Vec::new();
         for (k, v) in vars {
@@ -148,7 +154,10 @@ impl Ui {
             }
             thread::spawn(move || {
                 WaitForSingleObject(process.raw(), INFINITE);
-                let _ = tx.send(Msg::UiExit(pid));
+                let mut code = 0;
+                let _ = GetExitCodeProcess(process.raw(), &mut code);
+                // 0 是正常关窗，1 是核心自己结束它的
+                let _ = tx.send(Msg::UiExit(pid, code > 1));
             });
             Ok(Self {
                 job,
@@ -317,4 +326,100 @@ impl Drop for Tray {
         }
         let _ = self.1.recv_timeout(Duration::from_millis(150));
     }
+}
+
+fn elevated(process: HANDLE) -> Result<bool> {
+    use windows::Win32::Security::*;
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(process, TOKEN_QUERY, &mut token)?;
+        let token = Handle::new(token)?;
+        let mut value = TOKEN_ELEVATION::default();
+        let mut len = 0;
+        GetTokenInformation(
+            token.raw(),
+            TokenElevation,
+            Some((&raw mut value).cast()),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        )?;
+        Ok(value.TokenIsElevated != 0)
+    }
+}
+
+pub fn needs_admin(game: &cfg::RunningGame) -> bool {
+    unsafe {
+        if elevated(GetCurrentProcess()) != Ok(false) {
+            return false;
+        }
+        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, game.pid)
+            .and_then(Handle::new)
+            .and_then(|p| elevated(p.raw()))
+            .unwrap_or(game.exe.is_none())
+    }
+}
+
+pub fn elevate() -> bool {
+    let Ok(exe) = env::current_exe() else {
+        return false;
+    };
+    let args = HSTRING::from(format!("--after {}", std::process::id()));
+    unsafe {
+        ShellExecuteW(
+            None,
+            w!("runas"),
+            &HSTRING::from(exe.as_path()),
+            &args,
+            None,
+            SW_SHOWNORMAL,
+        )
+        .0 as usize
+            > 32
+    }
+}
+
+fn wait_process(pid: u32, ms: u32) -> bool {
+    unsafe {
+        match OpenProcess(PROCESS_SYNCHRONIZE, false, pid).and_then(Handle::new) {
+            Ok(p) => WaitForSingleObject(p.raw(), ms) == WAIT_OBJECT_0,
+            Err(e) => e.code() == ERROR_INVALID_PARAMETER.to_hresult(),
+        }
+    }
+}
+
+pub fn startup_args() -> bool {
+    let mut args = env::args_os().skip(1);
+    let Some(mode) = args.next() else { return true };
+    if mode != "--guard" && mode != "--after" {
+        return true;
+    }
+    let Some(pid) = args
+        .next()
+        .and_then(|v| v.to_str()?.parse::<u32>().ok())
+        .filter(|p| *p != 0)
+    else {
+        return false;
+    };
+    if mode == "--after" {
+        return wait_process(pid, 10_000);
+    }
+    if let Some(dir) = args.next() {
+        let journal = Path::new(&dir).join("duck.json");
+        if wait_process(pid, INFINITE)
+            && journal.is_file()
+            && env::var_os("FANPAI_CORE_TEST").is_none()
+        {
+            audio::recover_ducking(&journal);
+        }
+    }
+    false
+}
+
+pub fn guard(dir: &Path) -> std::io::Result<()> {
+    std::process::Command::new(env::current_exe()?)
+        .arg("--guard")
+        .arg(std::process::id().to_string())
+        .arg(dir)
+        .spawn()?;
+    Ok(())
 }

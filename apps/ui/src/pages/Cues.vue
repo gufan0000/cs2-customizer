@@ -8,6 +8,7 @@ import More from '../parts/More.vue';
 import Row from '../parts/Row.vue';
 import Slide from '../parts/Slide.vue';
 import SoundPick from '../parts/SoundPick.vue';
+import Sw from '../parts/Sw.vue';
 const GROUPS: [string, [Cue, string, string?][]][] = [
   ['回合', [['roundStart', '回合开始'], ['roundAction', '可以行动了'], ['roundWin', '回合胜利'], ['roundLose', '回合失败'], ['mvp', '拿到 MVP'], ['assist', '助攻']]],
   ['C4', [['bombPlanted', '安放'], ['bombDefused', '拆除'], ['bombExploded', '爆炸']]],
@@ -27,7 +28,8 @@ const every = computed({ get: () => s.cues.lowHealthEveryMs, set: v => (s.cues.l
       <h2>自己</h2>
       <Row name="被击杀"><SoundPick v-model="s.cues.death" label="被击杀" :names="styles('death')" :preview="n => ({ type: 'sound', kind: 'death', style: n, weapon: null, level: 1 })" /></Row>
       <Row name="血量低" :say="`低于 ${s.cues.lowHealthBelow} 滴血时响`"><SoundPick v-bind="cue('lowHealth')" label="血量低" /></Row>
-      <More name="血量提醒细调"><Slide v-model="s.cues.lowHealthBelow" name="低于多少血" :min="5" :max="90" unit=" 滴" /><Slide v-model="every" name="隔多久再响" :min="1" :max="30" :times="0.001" unit=" 秒" /></More>
+      <Row name="被击杀时盖住游戏原声" say="死的那一下，游戏声音先小下去"><Sw v-model="s.cues.deathDuck" label="被击杀时盖住游戏原声" /></Row>
+      <More name="自己的音量和血量细调"><Slide v-model="s.volume.death" name="被击杀音量" :min="0" :max="100" :times="100" unit="%" /><Slide v-model="s.cues.lowHealthBelow" name="低于多少血" :min="5" :max="90" unit=" 滴" /><Slide v-model="every" name="隔多久再响" :min="1" :max="30" :times="0.001" unit=" 秒" /></More>
     </section>
     <section v-for="[g, l] in GROUPS" :key="g" class="pane list"><h2>{{ g }}</h2><Row v-for="[c, n] in l" :key="c" :name="n"><SoundPick v-bind="cue(c)" :label="n" /></Row></section>
     <section class="pane list"><h2>扔出投掷物</h2><Row v-for="[id, n] in NADES" :key="id" :name="n"><SoundPick v-bind="nade(id)" :label="n" /></Row></section>

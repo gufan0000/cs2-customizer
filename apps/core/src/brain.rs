@@ -9,6 +9,7 @@ use std::{
 #[derive(Debug)]
 pub enum Action {
     Play(Sound),
+    Duck(Duck),
     Stop(Group),
     Skip(K, &'static str),
     Kit(String),
@@ -138,6 +139,79 @@ impl Brain {
         kit.general = self.s.general.clone();
         kit.map_kits = self.s.map_kits.clone();
         kit
+    }
+    pub fn missing(&self, checks: &mut Vec<Check>) {
+        let s = &self.s;
+        let mut report = |feature: &str, style: &str| {
+            checks.push(Check {
+                id: "missing".into(),
+                ok: false,
+                now: format!("{feature}用的「{style}」找不到了，去换一套"),
+            })
+        };
+        macro_rules! picks {
+            ($kind:ident, $field:ident) => {{
+                let p = &s.$field;
+                (K::$kind, p.on, &p.style, &p.per_weapon)
+            }};
+        }
+        for (kind, on, style, per) in [
+            picks!(Kill, kill_sound),
+            picks!(Voice, kill_voice),
+            picks!(Gun, gun_sound),
+            picks!(Switch, switch_sound),
+            picks!(Reload, reload_sound),
+        ] {
+            if !on {
+                continue;
+            }
+            let picks = style.iter().map(|v| (None, v)).chain(
+                per.iter()
+                    .filter_map(|(w, v)| Some((Some(w.as_str()), v.as_ref()?))),
+            );
+            for (weapon, name) in picks {
+                if !self.lib.has_style(kind, weapon, name) {
+                    report(crate::words::kind(kind), name);
+                    break;
+                }
+            }
+        }
+        if s.cues.on {
+            if let Some((_, name)) = s.cues.styles.iter().find(|(cue, style)| {
+                self.lib
+                    .resolve(&Want::Cue { cue: **cue, style }, 0)
+                    .is_none()
+            }) {
+                report(crate::words::kind(K::Cue), name);
+            }
+            if let Some((_, name)) = s
+                .cues
+                .grenades
+                .iter()
+                .find(|(w, v)| !self.lib.has_style(K::Grenade, Some(w), v))
+            {
+                report(crate::words::kind(K::Grenade), name);
+            }
+        }
+        for (k, on, style) in [
+            (K::Death, s.cues.on, &s.cues.death),
+            (K::Flash, s.flash.on && s.flash.sound, &s.flash.sound_style),
+        ] {
+            if let Some(name) = style
+                .as_ref()
+                .filter(|v| on && !self.lib.has_style(k, None, v))
+            {
+                report(crate::words::kind(k), name);
+            }
+        }
+        if let Some(name) = s
+            .kill_icon
+            .style
+            .as_ref()
+            .filter(|v| s.kill_icon.on && self.lib.icon_dir(v).is_none())
+        {
+            report("击杀图标", name);
+        }
     }
     pub fn paths(&self) -> Vec<PathBuf> {
         let mut paths = HashSet::new();
@@ -396,6 +470,18 @@ impl Brain {
                 }
                 out.push(a)
             }
+            E::Death => {
+                let cues = &self.s.cues;
+                if cues.on && cues.death_duck && !st.spectating {
+                    out.push(Action::Duck(Duck::death(
+                        &self.s.gun_sound,
+                        cues.death.is_some(),
+                    )));
+                }
+                if cues.on && cues.death.is_some() {
+                    out.push(self.sound(K::Death, t, false, None));
+                }
+            }
             E::HealthChanged { .. } => out.extend(self.low(st, now)),
             E::Flashed { amount: 0 } => {
                 if self.s.flash.sound_stop {
@@ -412,7 +498,11 @@ impl Brain {
                         E::Cue { cue } => t.cue = Some(*cue),
                         _ => {}
                     }
-                    out.push(self.sound(k, t, false, None))
+                    let action = self.sound(k, t, false, None);
+                    if k == K::Switch && !matches!(action, Action::Play(_)) {
+                        out.extend([Action::Stop(Group::Switch), Action::Stop(Group::Reload)]);
+                    }
+                    out.push(action)
                 }
             }
         }

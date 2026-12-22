@@ -793,7 +793,14 @@ fn manage_all_locations() {
     assert!(rename(&roots, shelf, "abc", "new").is_err());
     drop(lock);
     assert!(flat.exists() && generic.exists() && gun.exists());
+    // 正被读着的只等一小会儿就好
+    let busy = fs::File::open(&gun).unwrap();
+    let reader = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(busy)
+    });
     rename(&roots, shelf, "abc", "ABC").unwrap();
+    reader.join().unwrap();
     let lib = user.scan();
     assert!(lib.summary().sounds.iter().any(|s| s.name == "ABC"));
     rename(&roots, shelf, "ABC", "new").unwrap();

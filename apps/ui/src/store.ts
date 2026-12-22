@@ -12,7 +12,7 @@ import type { PageId, SetTab } from './catalog';
 export const s = reactive({}) as Settings;
 export const status = reactive({}) as Status;
 export const lib = reactive<Library>({ sounds: [], icons: [], flashImages: [] });
-export const ui = reactive({ ready: false, lost: false, version: '', page: 'home' as PageId, setTab: 'general' as SetTab, step: 1, menu: false, help: null as string | null, imported: null as LegacyReport | null, update: null as UpdateInfo | null });
+export const ui = reactive({ ready: false, lost: false, name: '', version: '', page: 'home' as PageId, setTab: 'general' as SetTab, step: 1, menu: false, help: null as string | null, imported: null as LegacyReport | null, update: null as UpdateInfo | null, songSites: [] as string[], sampleSong: null as string | null, seek: null as Seek | null });
 
 const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v));
 let rev = 0;
@@ -84,9 +84,12 @@ export function toast(text: string, button = '', act: () => void = () => {}) {
   mt = window.setTimeout(() => (msg.on = false), button ? 5000 : 2600);
 }
 
-export function go(page: PageId, tab?: SetTab) {
+/** 跳过去以后要找到的那一项。more：收在哪个折叠里；gun：选中哪把枪 */
+export interface Seek { name: string; more?: string; gun?: string }
+export function go(page: PageId, tab?: SetTab, seek?: Seek) {
   ui.page = page;
   ui.menu = false;
+  ui.seek = seek ?? null;
   if (tab) ui.setTab = tab;
 }
 export const refreshLib = async () => Object.assign(lib, await call<Library>({ cmd: 'library' }));
@@ -111,7 +114,8 @@ export async function start() {
   put(h.settings);
   known = saved = JSON.stringify(s);
   ui.version = h.version;
-  ui.imported = h.imported;
+  document.title = ui.name = h.name;
+  Object.assign(ui, { imported: h.imported, songSites: h.songSites, sampleSong: h.sampleSong });
   ui.page = s.general.onboarded ? 'home' : 'guide';
   await refreshLib();
   ui.update = await call<UpdateInfo | null>({ cmd: 'updateInfo' }).catch(() => null);

@@ -11,8 +11,8 @@ pub fn is_game_dir(p: &Path) -> bool {
 #[derive(Debug, Clone)]
 pub struct RunningGame {
     pub pid: u32,
-    pub started: SystemTime,
-    pub exe: PathBuf,
+    pub started: Option<SystemTime>,
+    pub exe: Option<PathBuf>,
 }
 
 // 只执行固定查询，不把路径或设置拼入命令。
@@ -40,21 +40,22 @@ fn query(_: &str) -> Option<String> {
 
 pub fn running_game() -> Option<RunningGame> {
     let result = query(
-        r#"Get-Process -Name cs2 -ErrorAction SilentlyContinue | Where-Object { $_.Path } | Select-Object -First 1 | ForEach-Object { $_.Id; $_.StartTime.ToFileTimeUtc(); $_.Path }"#,
+        r#"Get-Process -Name cs2 -ErrorAction SilentlyContinue | Select-Object -First 1 | ForEach-Object { $_.Id; try { $_.StartTime.ToFileTimeUtc() } catch { 0 }; $_.Path }"#,
     )?;
+    parse_game(&result)
+}
+
+fn parse_game(result: &str) -> Option<RunningGame> {
     let mut lines = result.lines();
     let pid = lines.next()?.parse().ok()?;
-    let ticks = lines
-        .next()?
-        .parse::<u64>()
-        .ok()?
-        .checked_sub(116444736000000000)?;
-    let started =
-        SystemTime::UNIX_EPOCH.checked_add(Duration::from_nanos(ticks.checked_mul(100)?))?;
+    let started = lines.next().and_then(|line| {
+        let ticks = line.parse::<u64>().ok()?.checked_sub(116444736000000000)?;
+        SystemTime::UNIX_EPOCH.checked_add(Duration::from_nanos(ticks.checked_mul(100)?))
+    });
     Some(RunningGame {
         pid,
         started,
-        exe: lines.next()?.into(),
+        exe: lines.next().filter(|s| !s.is_empty()).map(Into::into),
     })
 }
 
@@ -137,6 +138,16 @@ pub fn find_games() -> Vec<PathBuf> {
 mod tests {
     use super::*;
     #[test]
+    fn restricted_process_is_running() {
+        let g = parse_game("42\r\n0\r\n").unwrap();
+        assert_eq!(g.pid, 42);
+        assert!(g.started.is_none() && g.exe.is_none());
+        assert!(parse_game("1\n116444736000000000\nC:\\cs2.exe")
+            .unwrap()
+            .started
+            .is_some());
+    }
+    #[test]
     #[ignore = "本机只读查询"]
     fn local_discovery() {
         let installs = find_games();
@@ -148,7 +159,11 @@ mod tests {
         );
         assert!(installs.iter().all(|p| is_game_dir(p)));
         if let Some(game) = running {
-            assert!(game.pid > 0 && game.exe.is_absolute() && game.started <= SystemTime::now());
+            assert!(
+                game.pid > 0
+                    && game.exe.is_none_or(|p| p.is_absolute())
+                    && game.started.is_none_or(|t| t <= SystemTime::now())
+            );
         }
     }
     #[test]

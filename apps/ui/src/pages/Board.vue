@@ -4,6 +4,7 @@ import type { BoardStatus } from '../gen/BoardStatus';
 import type { Forward } from '../gen/Forward';
 import { call, choose, openUrl } from '../core';
 import { edit, flush, s, toast } from '../store';
+import { slots } from '../take';
 import Head from '../parts/Head.vue';
 import KeyPick from '../parts/KeyPick.vue';
 import More from '../parts/More.vue';
@@ -21,7 +22,7 @@ const hear = async (index: number) => { await flush(); await call({ cmd: 'playSl
 async function add() {
   const got = await choose();
   if (!got.length) return;
-  edit(() => got.forEach(path => s.soundboard.slots.push({ name: path.split(/[\\/]/).pop()!.replace(/\.\w+$/, ''), key: '', path, volume: 0.8 })), `加了 ${got.length} 个声音，给它们设个按键就能用`);
+  slots(got);
   open.value = s.soundboard.slots.length - 1;
 }
 const slotKey = (i: number) => ({ modelValue: s.soundboard.slots[i].key || null, 'onUpdate:modelValue': (k: string | null) => (s.soundboard.slots[i].key = k ?? '') });
@@ -37,7 +38,7 @@ const FWD: [keyof Omit<Forward, 'on'>, string][] = [['killSound', '击杀音效'
         <p v-if="!s.soundboard.slots.length" class="note">还没有声音。添加几个音频文件，再给每个设一个按键。</p><div class="bar"><button class="btn go" @click="add">添加声音</button></div></section>
       <section class="pane"><Slide v-model="s.soundboard.volume" name="队友音量" :min="0" :max="150" :times="100" unit="%" /><Row name="自己也听到"><Sw v-model="s.soundboard.hearSelf" label="自己也听到" /></Row><Row name="自动按住开麦键" say="放声音时帮你按住，放完松开"><Sw v-model="s.soundboard.ptt" label="自动按住开麦键" /></Row><Row v-if="s.soundboard.ptt" name="游戏里的开麦键"><KeyPick v-model="s.soundboard.pttKey as string | null" label="游戏里的开麦键" /></Row><Row name="马上停下"><KeyPick v-model="s.soundboard.stopKey" label="停止放声音" clear /></Row>
         <More><span>放声音时你说的话</span><Seg v-model="s.soundboard.mode" label="放声音时你说的话" :options="[['replace', '先盖住'], ['mix', '一起放'], ['auto', '自动']]" /><Slide v-model="s.soundboard.pttReleaseMs" name="放完多久松开" :min="0" :max="2000" :step="50" unit=" 毫秒" /><Row name="你的麦克风"><select :value="s.soundboard.microphone ?? ''" aria-label="你的麦克风" @change="s.soundboard.microphone = ($event.target as HTMLSelectElement).value || null"><option value="">系统默认的</option><option v-if="s.soundboard.microphone && !mics.includes(s.soundboard.microphone)" :value="s.soundboard.microphone">{{ s.soundboard.microphone }}（没插上）</option><option v-for="m in mics" :key="m" :value="m">{{ m }}</option></select></Row></More>
-        <More name="让队友听到击杀音效这些"><Row name="打开"><Sw v-model="s.soundboard.forward.on" label="让队友听到击杀音效这些" /></Row><template v-if="s.soundboard.forward.on"><Row v-for="[k, n] in FWD" :key="k" :name="n"><Sw v-model="s.soundboard.forward[k]" :label="n" /></Row></template></More></section>
+        <More name="让队友听到击杀音效这些"><Row name="打开"><Sw v-model="s.soundboard.forward.on" label="让队友听到击杀音效这些" /></Row><div v-if="s.soundboard.forward.on && !s.soundboard.on" class="bar"><p class="note">要先打开这一页的总开关，队友才听得到。</p><button class="btn go" @click="edit(() => (s.soundboard.on = true), '「按键放声音」打开了')">打开它</button></div><template v-if="s.soundboard.forward.on"><Row v-for="[k, n] in FWD" :key="k" :name="n"><Sw v-model="s.soundboard.forward[k]" :label="n" /></Row></template></More></section>
     </div>
   </div>
 </template>
