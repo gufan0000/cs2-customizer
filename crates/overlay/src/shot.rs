@@ -1,12 +1,14 @@
 //! 不开窗口，把某一刻的画面画进一张图。给测试和对照用。
 use crate::{
+    card::{self, Card, Plan, What},
     cross::{Cross, SIDE},
     fx::Fx,
     gpu::{Gpu, FORMAT},
-    icon::{self, Icon},
+    icon::{self, Icon, Pixels},
     stage::draw_wide,
-    Look,
+    Look, Show,
 };
+use std::time::{Duration, Instant};
 use windows::{
     core::{Interface, Result},
     Win32::Graphics::{Direct3D11::*, Dxgi::Common::DXGI_SAMPLE_DESC},
@@ -87,6 +89,37 @@ impl Shots {
         let t = self.sheet(SIDE, SIDE)?;
         c.draw(&self.gpu.d2d, &self.gpu.canvas(&t.cast()?)?)?;
         self.done(&t, SIDE, SIDE)
+    }
+    /// 一张卡片，淡入完的样子。只认 Hint、Menu、Guide
+    pub fn card(&self, show: Show, screen: [u32; 2]) -> Result<Shot> {
+        let what = match show {
+            Show::Hint { text, corner } => What::Hint(text, corner),
+            Show::Menu(Some(m)) => What::Menu(m),
+            Show::Guide(Some(g)) => What::Guide(g),
+            _ => panic!("不是卡片"),
+        };
+        let mut pics = [None, None];
+        if let What::Guide(g) = &what {
+            for (p, path) in pics.iter_mut().zip(&g.images) {
+                *p = Pixels::photo(path)
+                    .map(|p| card::bitmap(&self.gpu, &p))
+                    .transpose()?;
+            }
+        }
+        let now = Instant::now();
+        let c = Card::new(what, now);
+        let p = Plan::new(&card::Pen::new()?, &c.what, &pics, screen)?;
+        let [w, h] = p.size;
+        let t = self.sheet(w, h)?;
+        let to = self.gpu.canvas(&t.cast()?)?;
+        p.draw(
+            &self.gpu.d2d,
+            &to,
+            &pics,
+            &c,
+            now + Duration::from_millis(300),
+        )?;
+        self.done(&t, w, h)
     }
     /// 图标在 `h` 高的屏幕上那一刻的样子；没在放就是空
     pub fn icon(

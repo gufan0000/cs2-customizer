@@ -15,6 +15,7 @@ settings.workspace = true
 cfg.workspace = true
 audio.workspace = true
 library.workspace = true
+overlay = { path = "../../crates/overlay" }
 serde.workspace = true
 serde_json.workspace = true
 windows = { workspace = true, features = [

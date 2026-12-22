@@ -102,14 +102,17 @@ fn client(hwnd: HWND) -> Option<RECT> {
         })
     }
 }
-fn primary() -> RECT {
+pub fn primary() -> RECT {
     unsafe {
+        // 按真实像素问，不按缩放后的
+        let old = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let m = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
         let mut i = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
         let _ = GetMonitorInfoW(m, &mut i);
+        SetThreadDpiAwarenessContext(old);
         i.rcMonitor
     }
 }
@@ -270,6 +273,9 @@ pub fn run(rx: Receiver<Show>, wake: Wake, fixed: Option<[i32; 4]>) {
                             place = true;
                             true
                         }
+                        Show::Hint { .. } => game,
+                        Show::Menu(v) => game || v.is_none(),
+                        Show::Guide(v) => game || v.is_none(),
                         Show::Clear => true,
                     };
                     if matches!(
@@ -294,7 +300,7 @@ pub fn run(rx: Receiver<Show>, wake: Wake, fixed: Option<[i32; 4]>) {
         }
 
         let now = Instant::now();
-        let on = scene.look.on();
+        let on = scene.look.on() || scene.talking();
         let show = on && (game || trying);
         if show {
             used = now;
@@ -363,6 +369,9 @@ pub fn run(rx: Receiver<Show>, wake: Wake, fixed: Option<[i32; 4]>) {
         } else {
             INFINITE
         };
+        let nap = scene
+            .sleep()
+            .map_or(nap, |d| nap.min(d.as_millis() as u32 + 1));
         unsafe {
             MsgWaitForMultipleObjectsEx(
                 Some(&handles[..1 + usize::from(ticking)]),

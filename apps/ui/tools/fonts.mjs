@@ -8,7 +8,9 @@ const dir = process.argv[2];
 if (!dir) throw Error('要给出 NotoSansSC-VF.ttf 和 SmileySans-Oblique.ttf 所在的目录');
 const walk = d => readdirSync(d).flatMap(f => { const p = join(d, f); return statSync(p).isDirectory() ? walk(p) : [p]; });
 const ascii = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)).join('');
-const text = [...new Set(ascii + '·—…「」『』，。！？、：；（）％＋－×℃' + walk('src').filter(f => /\.(vue|ts)$/.test(f)).map(f => readFileSync(f, 'utf8')).join(''))].filter(c => c >= ' ').join('');
+// 核心也会回中文句子（自检、报错、最近发生的事），只收引号里的，不收注释
+const rust = ['../core/src', '../../crates'].flatMap(walk).filter(f => f.endsWith('.rs') && !/tests?[\\/.]|examples/.test(f)).map(f => (readFileSync(f, 'utf8').replace(/(^|\s)\/\/.*$/gm, '').match(/"[^"]*"/g) ?? []).join('')).join('');
+const text = [...new Set(ascii + '·—…「」『』，。！？、：；（）％＋－×℃' + rust + walk('src').filter(f => /\.(vue|ts)$/.test(f)).map(f => readFileSync(f, 'utf8')).join(''))].filter(c => c >= ' ').join('');
 const make = async (from, to, o = {}) => { const b = await subset(readFileSync(from), text, { targetFormat: 'woff2', ...o }); writeFileSync('public/fonts/' + to, b); console.log(to, (b.length / 1024).toFixed(0) + ' KB'); };
 await make(join(dir, 'NotoSansSC-VF.ttf'), 'body.woff2', { variationAxes: { wght: { min: 400, max: 700 } } });
 await make(join(dir, 'SmileySans-Oblique.ttf'), 'title.woff2');

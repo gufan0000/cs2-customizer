@@ -235,17 +235,19 @@ fn pipe_gsi_snapshots_and_crash_recovery() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|v| v["what"] == what && v["played"] == true)
+                .any(|v| v["what"].as_str().unwrap().contains(what) && v["played"] == true)
         };
-        (has("Preview.Cue") && has("Preview.Kill") && has("Kill")).then_some(())
+        // 试听不算游戏里发生的事，不进记录
+        has("一杀").then_some(())
     });
     assert_ne!(
         fs::read_to_string(&runtime).unwrap().trim(),
         "cl_hud_color 2"
     );
     let diagnosis = f.call(json!({"cmd":"diagnose"}));
-    assert_eq!(diagnosis["checks"].as_array().unwrap().len(), 8);
-    assert_eq!(diagnosis["checks"][3]["ok"], true);
+    assert_eq!(diagnosis["checks"].as_array().unwrap().len(), 7);
+    assert_eq!(diagnosis["checks"][4]["id"], "data");
+    assert_eq!(diagnosis["checks"][4]["ok"], true);
     let mut second = f.command().spawn().unwrap();
     assert!(wait(|| second.try_wait().unwrap()).success());
     let mut pushed = false;
@@ -356,11 +358,16 @@ fn invalid_cfg_debounce_and_bounded_history() {
         h["settings"]["general"]["bigText"] = json!(i % 2 == 0);
         h["rev"] = f.set(&h);
     }
-    for _ in 0..103 {
-        f.call(json!({"cmd":"preview","what":{"type":"kill","streak":1,"headshot":false}}));
+    let port = h["settings"]["general"]["gsiPort"].as_u64().unwrap();
+    for _ in 0..52 {
+        for kills in 0..5 {
+            f.gsi(port, kills, 100);
+        }
     }
-    let recent = f.call(json!({"cmd":"recent"}));
-    assert_eq!(recent.as_array().unwrap().len(), 200);
+    let recent = wait(|| {
+        let recent = f.call(json!({"cmd":"recent"}));
+        (recent.as_array().unwrap().len() == 200).then_some(recent)
+    });
     assert!(recent
         .as_array()
         .unwrap()

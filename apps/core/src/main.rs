@@ -2,9 +2,11 @@
 mod brain;
 mod game;
 mod pipe;
+mod sharecode;
 mod sound;
 mod storage;
 mod win;
+mod words;
 
 use brain::{Action, Brain, Target};
 use engine::{
@@ -12,6 +14,7 @@ use engine::{
     Engine, EngineConfig,
 };
 use model::*;
+use overlay::{Look, Overlay, Show};
 use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
@@ -45,6 +48,13 @@ enum Msg {
     Shutdown(SyncSender<()>),
 }
 
+fn unix_ms() -> f64 {
+    SystemTime::UNIX_EPOCH
+        .elapsed()
+        .unwrap_or_default()
+        .as_secs_f64()
+        * 1000.
+}
 struct Receiver {
     port: u16,
     live: Arc<()>,
@@ -90,6 +100,8 @@ struct Core {
     server: Receiver,
     brain: Brain,
     audio: sound::Output,
+    /// 游戏里的画面；开不出来就没有画面，别的照常
+    screen: Option<Overlay>,
     game: game::Game,
     hud: cfg::HudRuntime,
     last_status: Status,
@@ -104,9 +116,6 @@ fn config(s: &Settings) -> EngineConfig {
         mode: s.general.mode,
         steam_id: s.general.steam_id.clone(),
     }
-}
-fn stringify(e: impl ToString) -> String {
-    e.to_string()
 }
 fn due(at: Option<u64>, now: u64) -> bool {
     at.is_some_and(|t| t <= now)
@@ -153,60 +162,120 @@ impl Core {
         }
         self.push(json!({"type":"show"}))
     }
+    fn draw(&self, what: Show) {
+        if let Some(s) = &self.screen {
+            s.show(what)
+        }
+    }
+    /// 画面要用的设置和素材变了
+    fn look(&self) {
+        let (s, lib) = (&self.brain.s, &self.brain.lib);
+        let icon = s.kill_icon.style.as_ref().and_then(|v| lib.icon_dir(v));
+        let photos = s.flash.image.as_ref().map(|v| lib.flash_images(v).to_vec());
+        let look = Look::new(s, icon.map(Into::into), photos.unwrap_or_default());
+        self.draw(Show::Look(Box::new(look)));
+    }
+    /// 游戏里角落说一句
+    fn hint(&self, text: String) {
+        if self.brain.s.general.osd {
+            let corner = self.brain.s.general.osd_corner;
+            self.draw(Show::Hint { text, corner })
+        }
+    }
     fn record(&mut self, what: String, result: String, played: bool) {
+        if let Some(l) = self.recent.back_mut() {
+            // 扫射时一梭子只记一条
+            if l.what == what && l.result == result {
+                l.at = unix_ms();
+                return;
+            }
+        }
         if self.recent.len() == 200 {
             self.recent.pop_front();
         }
         self.recent.push_back(LogLine {
-            at: SystemTime::UNIX_EPOCH
-                .elapsed()
-                .unwrap_or_default()
-                .as_secs_f64()
-                * 1000.,
+            at: unix_ms(),
             what,
             result,
             played,
         });
     }
-    fn actions(&mut self, actions: Vec<Action>, preview: bool, now: u64) {
+    /// `what`：因为什么事。空 = 在设置界面里点了试听，放不出来时把原因带回去
+    fn actions(&mut self, actions: Vec<Action>, what: &str, now: u64) -> Result<(), String> {
+        let preview = what.is_empty();
+        // 放了什么、没放什么、哪些只是没打开
+        let (mut done, mut failed, mut off) = (vec![], vec![], vec![]);
         for action in actions {
             match action {
-                Action::Dispatch(event) => self.push(Push::Event { event }),
+                Action::Dispatch(event) => {
+                    match &event {
+                        GameEvent::Kill {
+                            streak, headshot, ..
+                        } => self.draw(Show::Kill {
+                            streak: *streak,
+                            headshot: *headshot,
+                            preview: false,
+                        }),
+                        GameEvent::Flashed { amount } => self.draw(Show::Flash { on: *amount > 0 }),
+                        _ => (),
+                    }
+                    self.push(Push::Event { event })
+                }
                 Action::Play(p) => {
-                    let what = format!("{}{:?}", if preview { "Preview." } else { "" }, p.kind);
-                    let name = p
-                        .path
-                        .as_ref()
-                        .map(|p| {
-                            p.strip_prefix(
-                                self.roots
-                                    .iter()
-                                    .find(|root| p.starts_with(root))
-                                    .unwrap_or(&self.roots[0]),
-                            )
-                            .unwrap_or(p)
-                            .display()
-                            .to_string()
-                        })
-                        .unwrap_or_else(|| "Test".into());
+                    let (k, style) = (words::kind(p.kind), p.style.clone());
                     match self.audio.play(p, preview) {
-                        Ok(()) => self.record(what, name, true),
-                        Err(e) => self.record(what, e.into(), false),
+                        Ok(()) => done.push(format!("{k}放了「{style}」")),
+                        Err(e) => failed.push(format!("{k}没放：{}", words::why(e))),
                     }
                 }
-                Action::Skip(k, reason) => self.record(format!("{k:?}"), reason.into(), false),
+                Action::Skip(k, why) => {
+                    let line = format!("{}没放：{}", words::kind(k), words::why(why));
+                    // 只是来看画面的，没选声音不算出错
+                    if why == "disabled" || preview && why == "unselected" {
+                        off.push(line)
+                    } else {
+                        failed.push(line)
+                    }
+                }
                 Action::Stop(g) => self.audio.stop(g),
                 Action::Kit(id) => {
-                    let result = self.data.load(&id).map_err(stringify).and_then(|s| {
-                        self.set(self.data.store.get().0, self.brain.kit(s), now, None)
-                    });
-                    if result.is_err() {
-                        self.record("MapKit".into(), "invalid_snapshot".into(), false)
+                    let name = self.data.store.snapshots().into_iter().find(|s| s.id == id);
+                    let result = self
+                        .data
+                        .load(&id)
+                        .map_err(|e| words::io(&e))
+                        .and_then(|s| {
+                            self.set(self.data.store.get().0, self.brain.kit(s), now, None)
+                        });
+                    let name = name.map(|s| s.name).unwrap_or_default();
+                    match result {
+                        Ok(_) => {
+                            self.hint(format!("这张图用「{name}」"));
+                            self.record("换了地图".into(), format!("换成「{name}」这套"), true)
+                        }
+                        Err(e) => self.record("换了地图".into(), format!("没换成方案：{e}"), false),
                     }
                 }
                 Action::Preload => self.audio.preload(self.brain.paths()),
             }
         }
+        let played = !done.is_empty();
+        if preview {
+            return if played || failed.is_empty() {
+                Ok(())
+            } else {
+                Err(failed.join("；"))
+            };
+        }
+        // 杀了人却什么都没开，值得说一声；别的功能本来就没开，不记
+        if !played && failed.is_empty() && what.contains('杀') {
+            failed.append(&mut off)
+        }
+        done.append(&mut failed);
+        if !done.is_empty() {
+            self.record(what.into(), done.join("；"), played)
+        }
+        Ok(())
     }
     fn events(&mut self, events: Vec<GameEvent>, now: u64) {
         for e in events {
@@ -221,9 +290,19 @@ impl Core {
             ) {
                 self.audio.clear()
             }
+            if matches!(
+                e,
+                GameEvent::Connected { on: false }
+                    | GameEvent::RoundReset
+                    | GameEvent::MatchReset { .. }
+                    | GameEvent::Death
+                    | GameEvent::Spectating { .. }
+            ) {
+                self.draw(Show::Clear)
+            }
             self.hud.event(now, &e, self.engine.state());
             let actions = self.brain.event(&e, self.engine.state(), now);
-            self.actions(actions, false, now);
+            let _ = self.actions(actions, &words::event(&e), now);
         }
     }
     fn set(
@@ -234,12 +313,13 @@ impl Core {
         snapshot: Option<&str>,
     ) -> Result<u32, String> {
         if base != self.data.store.get().0 {
-            return Err(::settings::SetError::Stale.to_string());
+            return Err("设置刚在别处改过，已经换成最新的了，再改一次".into());
         }
         game::compile(&s)?;
         ::settings::normalize(&mut s);
         let server = if !self.test && s.general.gsi_port != self.server.port {
-            Some(GsiServer::start(s.general.gsi_port).map_err(stringify)?)
+            let failed = |_| "这个端口用不了，换一个数字再试".to_string();
+            Some(GsiServer::start(s.general.gsi_port).map_err(failed)?)
         } else {
             None
         };
@@ -253,12 +333,13 @@ impl Core {
             self.data
                 .store
                 .take_snapshot("恢复前", true)
-                .map_err(stringify)?;
+                .map_err(|e| words::io(&e))?;
         }
         let old = &self.brain.s;
         let run_changed = old.general.autostart != s.general.autostart && !self.test;
         if run_changed {
-            win::autostart(s.general.autostart).map_err(stringify)?
+            let failed = |_| "没改成开机启动，可能被安全软件拦了".to_string();
+            win::autostart(s.general.autostart).map_err(failed)?
         }
         let commit = match snapshot {
             Some(id) if !retarget => self.data.store.restore(id),
@@ -270,7 +351,10 @@ impl Core {
                 if run_changed {
                     let _ = win::autostart(old.general.autostart);
                 }
-                return Err(e.to_string());
+                return Err(match e {
+                    ::settings::SetError::Io(e) => words::io(&e),
+                    e => e.to_string(),
+                });
             }
         };
         if let Some(server) = server {
@@ -306,6 +390,7 @@ impl Core {
         self.audio.normalize(s.volume.normalize);
         self.brain.s = s.clone();
         self.audio.preload(self.brain.paths());
+        self.look();
         self.push(Push::Settings {
             rev,
             settings: Box::new(s),
@@ -375,8 +460,15 @@ impl Core {
             }
             Call::Preview { what } => {
                 self.audio.stop_preview();
+                if matches!(what, Preview::Screen) {
+                    self.draw(Show::Kill {
+                        streak: 5,
+                        headshot: false,
+                        preview: true,
+                    });
+                }
                 let actions = self.brain.preview(what);
-                self.actions(actions, true, now);
+                self.actions(actions, "", now)?;
                 Ok(Value::Null)
             }
             Call::StopPreview => {
@@ -391,9 +483,9 @@ impl Core {
                 .data
                 .store
                 .take_snapshot(&name, false)
-                .map_err(stringify)?)),
+                .map_err(|e| words::io(&e))?)),
             Call::RestoreSnapshot { id } => {
-                let s = self.data.load(&id).map_err(stringify)?;
+                let s = self.data.load(&id).map_err(|e| words::io(&e))?;
                 Ok(json!(self.set(
                     self.data.store.get().0,
                     s,
@@ -402,7 +494,7 @@ impl Core {
                 )?))
             }
             Call::DeleteSnapshot { id } => {
-                self.data.delete(&id).map_err(stringify)?;
+                self.data.delete(&id).map_err(|e| words::io(&e))?;
                 Ok(Value::Null)
             }
             Call::RepairGame => {
@@ -419,13 +511,30 @@ impl Core {
             Call::Microphones => Ok(json!(if self.test {
                 vec![]
             } else {
-                win::microphones().map_err(stringify)?
+                win::microphones().map_err(|_| "读不到麦克风列表，检查一下 Windows 的录音设置")?
             })),
             Call::Quit => Ok(Value::Null),
-            Call::ReadCrosshair { .. }
-            | Call::ShareCrosshair
-            | Call::IconFile { .. }
-            | Call::Listen => Err("unsupported".into()),
+            Call::ReadCrosshair { code } => Ok(json!(sharecode::read(
+                &code,
+                &self.brain.s.crosshair,
+                overlay::screen_height()
+            )?)),
+            Call::ShareCrosshair => Ok(json!(sharecode::write(
+                &self.brain.s.crosshair,
+                overlay::screen_height()
+            )?)),
+            Call::IconFile { style, name } => {
+                let plain = !name.contains(['/', '\\', ':']) && !name.starts_with('.');
+                let file = self
+                    .brain
+                    .lib
+                    .icon_dir(&style)
+                    .filter(|_| plain)
+                    .map(|d| d.join(&name))
+                    .filter(|p| p.is_file());
+                Ok(json!(file.ok_or("没有这张图标")?))
+            }
+            Call::Listen => unreachable!(),
         }
     }
 
@@ -435,7 +544,11 @@ impl Core {
                 let received = p.received.saturating_duration_since(start).as_millis() as u64;
                 self.last_packet = Some(received);
                 if now.saturating_sub(received) > 500 {
-                    self.record("GSI".into(), "late_packet".into(), false)
+                    self.record(
+                        "收到游戏数据".into(),
+                        "来晚了半秒以上，电脑可能太忙".into(),
+                        false,
+                    )
                 }
                 let mut events = vec![];
                 self.engine.packet(received, now, &p.json, &mut events);
@@ -481,6 +594,7 @@ impl Core {
             }
             Msg::LibraryChanged(lib) => {
                 self.brain.lib = *lib;
+                self.look();
                 self.audio.preload(self.brain.paths());
                 self.push(Push::LibraryChanged)
             }
@@ -508,7 +622,7 @@ impl Core {
         }
         if due(self.brain.low_at, now) {
             if let Some(a) = self.brain.low(self.engine.state(), now) {
-                self.actions(vec![a], false, now)
+                let _ = self.actions(vec![a], "残血", now);
             }
         }
         if due(self.hud.next_tick(), now) {
@@ -576,6 +690,7 @@ impl Core {
         self.game
             .color(format!("cl_hud_color {}\n", self.brain.s.hud.base), now());
         self.game.write_color(now());
+        drop(self.screen);
         drop(self.audio);
         drop(self.ui);
         log(&self.data.dir, "exit");
@@ -678,6 +793,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         server,
         brain,
         audio,
+        screen: if test { None } else { Overlay::start().ok() },
         game,
         hud,
         last_status: Status::default(),
@@ -687,6 +803,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         recent: VecDeque::new(),
         port_pending,
     };
+    core.look();
     if show {
         core.show()
     }

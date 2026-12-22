@@ -1,5 +1,4 @@
 // 自助排查：先按现在的设置给答案，设置没问题再看核心的检查结果
-import { kill } from './stage';
 import { edit, go, s } from './store';
 import { play } from './sound';
 
@@ -12,7 +11,7 @@ export const ASKS: { id: string; name: string; words: string; answer: () => Answ
     : { say: '软件里的声音设置都正常。先放一声，听听是不是从你戴的耳机里出来。', button: '放一声', act: () => play({ type: 'test' }), then: '听得到但游戏里没有：把 CS2 关掉重开一次。听不到：在 Windows 右下角的音量图标里，换成你的耳机。' } },
   { id: 'nofx', name: '没特效', words: '不显示 看不到 没效果 没图标', answer: () =>
     !s.effects.on && !s.killIcon.on ? { say: '「屏幕特效」和「击杀图标」都关着。', button: '都打开', act: () => edit(() => (s.effects.on = s.killIcon.on = true), '都打开了') }
-    : { say: '设置都开着，多半是游戏的显示模式不对。在 CS2 的视频设置里，把显示模式改成「无边框窗口化」。', button: '在这里先看一遍', act: () => { go('home'); kill(5); }, then: '改完还是没有：把 CS2 关掉重开一次。' } },
+    : { say: '设置都开着，多半是游戏的显示模式不对。在 CS2 的视频设置里，把显示模式改成「无边框窗口化」。', button: '在桌面上放一次', act: () => play({ type: 'screen' }), then: '桌面上看得到：就是显示模式的事。看不到：更新一下显卡驱动。' } },
   { id: 'nocross', name: '准心不见了', words: '没准心 准星没了', answer: () =>
     !s.crosshair.on ? { say: '「准心」是关着的。', button: '打开它', act: () => edit(() => (s.crosshair.on = true), '准心打开了') }
     : { say: '准心开着。在 CS2 的视频设置里，把显示模式改成「无边框窗口化」就能看到。', button: '换个显眼的颜色', act: () => { edit(() => (s.crosshair.color = '#5dff8f'), '准心换成绿色了'); go('crosshair'); } } },

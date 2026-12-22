@@ -1,19 +1,23 @@
 //! 窗口里的几块画面。每块一条交换链，没东西画时从窗口上摘下来，桌面合成器就不用管它。
 use crate::{
+    card::{self, Card, Pictures, Plan, What},
     cross::{Cross, SIDE},
     fx::{Fx, Rng},
     gpu::{Gpu, Tex, FORMAT},
     icon::{self, Icon, Pixels},
-    Look, Show,
+    Guide, Look, Show,
 };
 use model::Rotation;
-use std::{path::PathBuf, sync::mpsc::Sender};
+use std::{
+    path::PathBuf,
+    sync::mpsc::Sender,
+    time::{Duration, Instant},
+};
 use windows::{
     core::{Interface, Result},
     Win32::{
         Foundation::HWND,
         Graphics::{
-            Direct2D::ID2D1Bitmap1,
             Direct3D11::{ID3D11RenderTargetView, ID3D11Texture2D},
             DirectComposition::*,
             Dxgi::{Common::*, *},
@@ -26,6 +30,8 @@ use windows_numerics::Matrix3x2;
 pub enum Ready {
     Icons(icon::Loaded),
     Photo(PathBuf, Option<Pixels>),
+    /// 瞄点图的第几张
+    Guide(usize, PathBuf, Option<Pixels>),
 }
 
 /// 一块画面
@@ -124,7 +130,9 @@ pub struct Stage {
     photo: Pane,
     icon: Pane,
     cross: Pane,
-    canvas: Option<ID2D1Bitmap1>,
+    /// 顺序和 `Scene::cards` 一样
+    cards: [Pane; 3],
+    pen: card::Pen,
     size: [u32; 2],
 }
 
@@ -144,12 +152,17 @@ impl Stage {
                 photo: Pane::new(&dc, &root)?,
                 icon: Pane::new(&dc, &root)?,
                 cross: Pane::new(&dc, &root)?,
+                cards: [
+                    Pane::new(&dc, &root)?,
+                    Pane::new(&dc, &root)?,
+                    Pane::new(&dc, &root)?,
+                ],
+                pen: card::Pen::new()?,
                 wide,
                 gpu,
                 dc,
                 _target: target,
                 _root: root,
-                canvas: None,
                 size,
             })
         }
@@ -168,6 +181,11 @@ pub struct Scene {
     photo: Option<Photo>,
     photo_at: usize,
     rng: Rng,
+    /// 小提示、瞄点菜单、瞄点图
+    cards: [Option<Card>; 3],
+    pictures: Pictures,
+    /// 哪几张卡片换了内容，要重画
+    fresh: [bool; 3],
     /// 解码线程的回信地址
     ready: Sender<Ready>,
     wake: crate::window::Wake,
@@ -190,6 +208,9 @@ impl Scene {
             photo: None,
             photo_at: 0,
             rng: Rng::new(0x2545_f491),
+            cards: [None, None, None],
+            pictures: [None, None],
+            fresh: [false; 3],
             ready,
             wake,
             cross_dirty: true,
@@ -292,6 +313,13 @@ impl Scene {
                 self.try_flash = ms.min(5000) as f32 / 1000.0;
                 self.blind(true);
             }
+            Show::Hint { text, corner } => self.card(0, Some(What::Hint(text, corner))),
+            Show::Menu(m) => self.card(1, m.map(What::Menu)),
+            Show::Guide(g) => {
+                self.pictures = [None, None];
+                self.card(2, g.map(What::Guide));
+                self.load_guide();
+            }
             Show::Clear => {
                 self.try_flash = 0.0;
                 self.blind = false;
@@ -300,6 +328,53 @@ impl Scene {
                 self.load_icons();
             }
         }
+    }
+    fn card(&mut self, i: usize, what: Option<What>) {
+        let now = Instant::now();
+        let slot = &mut self.cards[i];
+        match (what, slot.as_mut()) {
+            (Some(w), old) => {
+                let new = Card::new(w, now);
+                // 菜单翻一层，不闪一下
+                *slot = Some(match old {
+                    Some(o) if !o.over(now) => new.swap(o),
+                    _ => new,
+                });
+                self.fresh[i] = true;
+            }
+            (None, Some(o)) => o.close(now),
+            (None, None) => (),
+        }
+    }
+    fn guide(&self) -> Option<&Guide> {
+        match &self.cards[2].as_ref()?.what {
+            What::Guide(g) => Some(g),
+            _ => None,
+        }
+    }
+    fn load_guide(&self) {
+        let Some(g) = self.guide().filter(|_| self.live) else {
+            return;
+        };
+        for (i, path) in g.images.iter().cloned().enumerate() {
+            self.decode(move |send| {
+                let px = Pixels::photo(&path);
+                send(Ready::Guide(i, path, px))
+            });
+        }
+    }
+    /// 有没有卡片亮着
+    pub fn talking(&self) -> bool {
+        self.cards.iter().any(Option::is_some)
+    }
+    /// 过多久要醒来收卡片
+    pub fn sleep(&self) -> Option<Duration> {
+        let now = Instant::now();
+        self.cards
+            .iter()
+            .flatten()
+            .filter_map(|c| c.sleep(now))
+            .min()
     }
     fn blind(&mut self, on: bool) {
         self.blind = on;
@@ -311,6 +386,12 @@ impl Scene {
             Ready::Icons(l) => {
                 self.icon.loaded(&s.gpu, l)?;
                 self.load_icons();
+            }
+            Ready::Guide(i, path, px) => {
+                if self.guide().is_some_and(|g| g.images[i] == path) {
+                    self.pictures[i] = px.map(|p| card::bitmap(&s.gpu, &p)).transpose()?;
+                    self.fresh[2] = true;
+                }
             }
             Ready::Photo(path, px) => {
                 if self.look.flash_images.get(self.photo_at) == Some(&path) {
@@ -333,6 +414,8 @@ impl Scene {
         self.icon = Icon::new(self.look.icon.clone());
         self.icon.aim(self.look.icon_dir.as_deref());
         self.photo = None;
+        self.pictures = [None, None];
+        self.fresh = [true; 3];
         self.cross_dirty = true;
         self.cross_visible = false;
     }
@@ -341,6 +424,7 @@ impl Scene {
         self.live = true;
         self.load_icons();
         self.next_photo();
+        self.load_guide();
     }
     /// 正在放的都不放了
     pub fn stop(&mut self) {
@@ -349,18 +433,26 @@ impl Scene {
         self.fx.stop();
         self.icon.stop();
         self.cross.stop();
+        self.cards
+            .iter_mut()
+            .flatten()
+            .for_each(|c| c.close(Instant::now()));
     }
     pub fn dirty(&mut self) {
         self.cross_dirty = true;
+        self.fresh = [true; 3];
     }
 
     /// 还有没有东西在动，要不要继续画。准心只在 `game` 时算数
     pub fn busy(&self, game: bool) -> bool {
+        let now = Instant::now();
         self.fx.wide()
             || self.icon.playing()
             || (game && self.look.crosshair.on && self.cross.busy())
+            || self.fresh.contains(&true) && self.talking()
+            || self.cards.iter().flatten().any(|c| c.fading(now))
     }
-    /// 除准心外有没有东西亮着
+    /// 除准心和卡片外有没有东西亮着
     pub fn playing(&self) -> bool {
         self.fx.wide() || self.icon.playing()
     }
@@ -443,9 +535,7 @@ impl Scene {
             // 动画停下来那一帧也要画，不然会停在半路
             self.cross_dirty = self.cross.busy();
             let t = s.cross.open(&s.gpu, SIDE, SIDE)?;
-            s.canvas = Some(s.gpu.canvas(&t.cast()?)?);
-            self.cross.draw(&s.gpu.d2d, s.canvas.as_ref().unwrap())?;
-            s.canvas = None;
+            self.cross.draw(&s.gpu.d2d, &s.gpu.canvas(&t.cast()?)?)?;
             s.cross.place(
                 (w / 2) as f32 - SIDE as f32 / 2.0,
                 (h / 2) as f32 - SIDE as f32 / 2.0,
@@ -455,6 +545,33 @@ impl Scene {
         } else if !want {
             commit |= s.cross.hide()?;
             self.cross_visible = false;
+        }
+
+        let now = Instant::now();
+        for (i, slot) in self.cards.iter_mut().enumerate() {
+            let pane = &mut s.cards[i];
+            match slot {
+                Some(c) if !c.over(now) => {
+                    if self.fresh[i] || c.fading(now) || !pane.shown {
+                        self.fresh[i] = false;
+                        let p = Plan::new(&s.pen, &c.what, &self.pictures, s.size)?;
+                        let t = pane.open(&s.gpu, p.size[0], p.size[1])?;
+                        let to = s.gpu.canvas(&t.cast()?)?;
+                        p.draw(&s.gpu.d2d, &to, &self.pictures, c, now)?;
+                        pane.place(p.at[0], p.at[1])?;
+                        // 位置也可能变了
+                        pane.present()?;
+                        commit = true;
+                    }
+                }
+                _ => {
+                    *slot = None;
+                    commit |= pane.hide()?;
+                    if i == 2 {
+                        self.pictures = [None, None];
+                    }
+                }
+            }
         }
 
         if commit {

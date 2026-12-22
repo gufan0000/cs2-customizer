@@ -156,6 +156,7 @@ dependencies = [
  "engine",
  "library",
  "model",
+ "overlay",
  "serde",
  "serde_json",
  "settings",

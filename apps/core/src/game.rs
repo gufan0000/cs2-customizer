@@ -1,5 +1,6 @@
+use crate::words;
 use crate::{Bus, Msg};
-use model::{Check, Diagnosis, Settings, Status};
+use model::{Diagnosis, Settings, Status};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -138,7 +139,7 @@ impl Game {
     pub fn repair(&mut self, s: &Settings) -> Result<(), String> {
         self.repair_at = None;
         self.locate(s);
-        let game = self.dir.as_ref().ok_or("game_dir")?;
+        let game = self.dir.as_ref().ok_or(words::NO_GAME)?;
         let mut out = compile(s)?;
         if let Some(text) = &self.color {
             if let Some(f) = out.files.iter_mut().find(|f| f.name == HUD) {
@@ -150,7 +151,7 @@ impl Game {
             self.installed = true
         }
         self.refresh(s);
-        result.map_err(|e| e.to_string())
+        result.map_err(|e| words::io(&e))
     }
     pub fn port_changed(&mut self, s: &Settings) -> Result<(), String> {
         let Some(game) = &self.dir else { return Ok(()) };
@@ -190,46 +191,9 @@ impl Game {
     }
     pub fn diagnose(&mut self, s: &Settings, data: bool) -> Diagnosis {
         self.locate(s);
-        let st = &self.status;
-        let mut checks = vec![];
-        let mut check = |id: &str, ok: bool, now: String| {
-            checks.push(Check {
-                id: id.into(),
-                ok,
-                now,
-            })
-        };
-        check(
-            "files",
-            st.game_files_ok,
-            if st.game_files_ok { "ok" } else { "repairGame" }.into(),
-        );
-        check(
-            "game_dir",
-            st.game_dir.is_some(),
-            st.game_dir
-                .clone()
-                .unwrap_or_else(|| "select_directory".into()),
-        );
-        check("running", st.game_running, st.game_running.to_string());
-        check("data", data, data.to_string());
-        check(
-            "restart",
-            !st.game_needs_restart,
-            st.game_needs_restart.to_string(),
-        );
-        check(
-            "device",
-            st.output_device.is_some(),
-            st.output_device.clone().unwrap_or_default(),
-        );
-        check(
-            "volume",
-            s.volume.master > 0.,
-            format!("{:.0}%", s.volume.master * 100.),
-        );
-        check("port", st.gsi_port != 0, st.gsi_port.to_string());
-        Diagnosis { checks }
+        Diagnosis {
+            checks: words::checks(&self.status, data, s.volume.master),
+        }
     }
 }
 fn apply(game: &Path, out: &cfg::Output) -> io::Result<()> {

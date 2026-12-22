@@ -19,7 +19,10 @@ pub enum Call {
     /// 这条连接改成只收推送，见文件开头
     Listen,
     /// 击杀图标素材里的一个文件（`1.png`、`3hs.json`）在哪。回 `String` 路径
-    IconFile { style: String, name: String },
+    IconFile {
+        style: String,
+        name: String,
+    },
     /// 整份替换。界面自己算好新的一份发过来；`base` 对不上核心现在的版本号就拒绝，界面重取再改
     SetSettings {
         base: u32,
@@ -98,6 +101,8 @@ pub enum Preview {
         style: String,
     },
     Test,
+    /// 在桌面上真放一次五杀的画面，看画面层是不是好的
+    Screen,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, TS)]

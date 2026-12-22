@@ -3,7 +3,7 @@
 use model::*;
 use overlay::{
     shot::{Shot, Shots},
-    Look,
+    Guide, Look, Menu, Show,
 };
 use std::path::{Path, PathBuf};
 
@@ -121,6 +121,38 @@ fn main() {
         std::fs::remove_file(one).unwrap();
     }
     sheet.save(dir.join("cross.png")).unwrap();
+
+    let screen = [1920, 1080];
+    let hint = Show::Hint {
+        text: "已换成「热血五杀」这一套".into(),
+        corner: Corner::BottomRight,
+    };
+    let menu = Show::Menu(Some(Menu {
+        title: "炼狱小镇 · 去哪个点".into(),
+        items: [
+            "A 点烟雾",
+            "香蕉道火",
+            "中路闪",
+            "很长很长很长的一个瞄点名字放不下了怎么办",
+        ]
+        .map(String::from)
+        .into(),
+        foot: "按数字选，0 返回，Esc 关闭".into(),
+        opacity: 0.9,
+    }));
+    let picture = args.get(1).cloned().unwrap_or_default();
+    let guide = Show::Guide(Some(Guide {
+        title: "A 点烟雾".into(),
+        images: [picture.clone(), picture],
+        opacity: 0.95,
+        scale: 1.0,
+        ms: 5000,
+        ..Default::default()
+    }));
+    for (name, show) in [("hint", hint), ("menu", menu), ("guide", guide)] {
+        let shot = s.card(show, screen).unwrap();
+        save(&shot, &gray, &dir.join(format!("card-{name}.png")));
+    }
 
     if let Some(icons) = args.get(2) {
         let l = Look {

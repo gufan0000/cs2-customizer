@@ -49,7 +49,7 @@ fn open(first: &str) -> io::Result<Pipe> {
 fn ask(body: &str) -> Result<Value, String> {
     let gone = |_| "软件的后台没有在运行。关掉这个窗口，重新打开软件".to_string();
     let mut line = String::new();
-    open(body).map_err(gone)?.read_line(&mut line).map_err(|e| gone(e))?;
+    open(body).map_err(gone)?.read_line(&mut line).map_err(gone)?;
     let mut v: Value = serde_json::from_str(&line).map_err(|e| gone(e.into()))?;
     match v.get("err").and_then(Value::as_str) {
         Some(e) => Err(e.into()),

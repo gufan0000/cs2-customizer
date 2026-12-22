@@ -54,7 +54,6 @@ impl GsiServer {
             }
         };
         let port = socket.local_addr()?.port();
-        socket.set_nonblocking(true)?;
         let inbox = Arc::new(Inbox::default());
         let shared = inbox.clone();
         let listener = thread::Builder::new().spawn(move || listen(socket, shared))?;
@@ -84,8 +83,10 @@ impl Drop for GsiServer {
     fn drop(&mut self) {
         self.inbox.stop.store(true, Ordering::Release);
         if let Some(handle) = self.listener.take() {
-            handle.thread().unpark();
-            let _ = handle.join();
+            // 连自己一下，把它从等连接里叫醒
+            if TcpStream::connect((Ipv4Addr::LOCALHOST, self.port)).is_ok() {
+                let _ = handle.join();
+            }
         }
     }
 }
@@ -94,9 +95,12 @@ fn listen(socket: TcpListener, inbox: Arc<Inbox>) {
     let mut clients: Vec<JoinHandle<()>> = Vec::new();
     while !inbox.stop.load(Ordering::Acquire) {
         let Ok((stream, _)) = socket.accept() else {
-            thread::park_timeout(Duration::from_millis(10));
+            thread::sleep(Duration::from_millis(100));
             continue;
         };
+        if inbox.stop.load(Ordering::Acquire) {
+            break;
+        }
         for i in (0..clients.len()).rev() {
             if clients[i].is_finished() {
                 let _ = clients.swap_remove(i).join();

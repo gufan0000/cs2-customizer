@@ -19,6 +19,7 @@ pub enum Action {
 #[derive(Debug)]
 pub struct Sound {
     pub kind: K,
+    pub style: String,
     pub path: Option<PathBuf>,
     pub gain: f32,
     pub repeat: Repeat,
@@ -103,7 +104,11 @@ impl<'a> Target<'a> {
                     .map(String::as_str),
                 v.cues,
             ),
-            K::Flash => (false, None, s.flash.sound_volume),
+            K::Flash => (
+                s.flash.on && s.flash.sound,
+                s.flash.sound_style.as_deref(),
+                s.flash.sound_volume,
+            ),
         }
     }
 }
@@ -113,6 +118,7 @@ pub struct Brain {
     pub lib: library::Library,
     last: HashMap<K, PathBuf>,
     seed: u64,
+    flashes: u32,
     map: String,
     pub low_at: Option<u64>,
 }
@@ -124,6 +130,7 @@ impl Brain {
             seed: seed | 1,
             last: HashMap::new(),
             map: String::new(),
+            flashes: 0,
             low_at: None,
         }
     }
@@ -175,6 +182,7 @@ impl Brain {
             }
         }
         add(K::Death, Target::default());
+        add(K::Flash, Target::default());
         for &cue in self.s.cues.styles.keys() {
             add(
                 K::Cue,
@@ -207,11 +215,22 @@ impl Brain {
         self.seed ^= self.seed << 13;
         self.seed ^= self.seed >> 7;
         self.seed ^= self.seed << 17;
-        let i = self.seed as u32;
+        let mut i = self.seed as u32;
+        if k == K::Flash {
+            i = match self.s.flash.sound_rotation {
+                Rotation::Random => i,
+                Rotation::Fixed => 0,
+                Rotation::Sequence => {
+                    self.flashes = self.flashes.wrapping_add(1);
+                    self.flashes - 1
+                }
+            }
+        }
         let Some(mut path) = self.lib.resolve(&want, i) else {
             return Action::Skip(k, "missing_level");
         };
-        if self.last.get(&k).is_some_and(|p| p == path) {
+        let random = k != K::Flash || self.s.flash.sound_rotation == Rotation::Random;
+        if random && self.last.get(&k).is_some_and(|p| p == path) {
             path = self
                 .lib
                 .resolve(&want, if i == u32::MAX { i - 1 } else { i + 1 })
@@ -220,6 +239,7 @@ impl Brain {
         self.last.insert(k, path.to_owned());
         Action::Play(Sound {
             kind: k,
+            style: style.to_owned(),
             path: Some(path.to_owned()),
             gain,
             repeat: Repeat::default(),
@@ -274,8 +294,10 @@ impl Brain {
                 true,
                 Some(&style),
             ),
+            Preview::Screen => return vec![],
             Preview::Test => Action::Play(Sound {
                 kind: K::Cue,
+                style: "测试音".into(),
                 path: None,
                 gain: 0.35,
                 repeat: Repeat::default(),
@@ -375,6 +397,11 @@ impl Brain {
                 out.push(a)
             }
             E::HealthChanged { .. } => out.extend(self.low(st, now)),
+            E::Flashed { amount: 0 } => {
+                if self.s.flash.sound_stop {
+                    out.push(Action::Stop(Group::Flash))
+                }
+            }
             E::Shot { .. } => {}
             _ => {
                 if let Some(k) = kind(e) {
@@ -401,6 +428,7 @@ fn kind(e: &E) -> Option<K> {
         E::ReloadStarted { .. } => K::Reload,
         E::GrenadeThrown { .. } => K::Grenade,
         E::Cue { .. } => K::Cue,
+        E::Flashed { amount } if *amount > 0 => K::Flash,
         _ => return None,
     })
 }
