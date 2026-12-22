@@ -71,7 +71,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
 }
 
 /// 前台是不是 CS2。只问进程名，不碰游戏内存
-fn is_game(hwnd: HWND) -> bool {
+pub fn is_game(hwnd: HWND) -> bool {
     unsafe {
         let mut pid = 0;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));

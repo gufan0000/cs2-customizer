@@ -1,10 +1,11 @@
 #![windows_subsystem = "windows"]
+mod aim;
 mod brain;
 mod game;
 mod pipe;
-mod sharecode;
 mod sound;
 mod storage;
+mod tools;
 mod win;
 mod words;
 
@@ -42,6 +43,7 @@ enum Msg {
     Closed(u64),
     LibraryChanged(Box<library::Library>),
     Probe(Option<cfg::RunningGame>, Option<PathBuf>),
+    Key(input::Press),
     Show,
     UiExit(u32),
     Quit,
@@ -102,6 +104,8 @@ struct Core {
     audio: sound::Output,
     /// 游戏里的画面；开不出来就没有画面，别的照常
     screen: Option<Overlay>,
+    tools: tools::Tools,
+    aim: aim::Aim,
     game: game::Game,
     hud: cfg::HudRuntime,
     last_status: Status,
@@ -174,6 +178,45 @@ impl Core {
         let photos = s.flash.image.as_ref().map(|v| lib.flash_images(v).to_vec());
         let look = Look::new(s, icon.map(Into::into), photos.unwrap_or_default());
         self.draw(Show::Look(Box::new(look)));
+    }
+    /// 按键监听和开镜放大跟上设置
+    fn tools(&mut self) {
+        let s = &self.brain.s;
+        if !s.utility.on {
+            for w in self.aim.close() {
+                self.draw(w)
+            }
+        }
+        let s = &self.brain.s;
+        if !self.tools.follow(s, self.game.dir(), self.aim.picking()) {
+            log(&self.data.dir, "tools_failed")
+        }
+        self.tools.state(self.engine.state());
+    }
+    fn key(&mut self, p: input::Press, now: u64) {
+        let s = &self.brain.s;
+        if s.utility.on {
+            let mine = p.key == s.utility.key.to_ascii_lowercase();
+            let digit = p.down && self.aim.picking() && aim::DIGITS.contains(&p.key.as_str());
+            // 松手随时算数，按下只认游戏在前台的
+            if (mine || digit) && (!p.down || overlay::in_game()) {
+                let show = if mine {
+                    let st = self.engine.state();
+                    self.aim.hotkey(p.down, &s.utility, st, &self.roots, now)
+                } else {
+                    Ok(self.aim.digit(&p.key, &s.utility, now))
+                };
+                match show {
+                    Ok(v) => v.into_iter().for_each(|w| self.draw(w)),
+                    Err(text) => self.draw(Show::Hint {
+                        text,
+                        corner: s.general.osd_corner,
+                    }),
+                }
+                self.tools.watch(&self.brain.s, self.aim.picking());
+            }
+        }
+        self.tools.press(p);
     }
     /// 游戏里角落说一句
     fn hint(&self, text: String) {
@@ -300,10 +343,23 @@ impl Core {
             ) {
                 self.draw(Show::Clear)
             }
+            if matches!(
+                e,
+                GameEvent::Connected { on: false }
+                    | GameEvent::MatchReset { .. }
+                    | GameEvent::Death
+                    | GameEvent::Spectating { on: true }
+            ) {
+                for w in self.aim.close() {
+                    self.draw(w)
+                }
+                self.tools.watch(&self.brain.s, false);
+            }
             self.hud.event(now, &e, self.engine.state());
             let actions = self.brain.event(&e, self.engine.state(), now);
             let _ = self.actions(actions, &words::event(&e), now);
         }
+        self.tools.state(self.engine.state());
     }
     fn set(
         &mut self,
@@ -391,6 +447,7 @@ impl Core {
         self.brain.s = s.clone();
         self.audio.preload(self.brain.paths());
         self.look();
+        self.tools();
         self.push(Push::Settings {
             rev,
             settings: Box::new(s),
@@ -514,15 +571,29 @@ impl Core {
                 win::microphones().map_err(|_| "读不到麦克风列表，检查一下 Windows 的录音设置")?
             })),
             Call::Quit => Ok(Value::Null),
-            Call::ReadCrosshair { code } => Ok(json!(sharecode::read(
-                &code,
-                &self.brain.s.crosshair,
-                overlay::screen_height()
-            )?)),
-            Call::ShareCrosshair => Ok(json!(sharecode::write(
-                &self.brain.s.crosshair,
-                overlay::screen_height()
-            )?)),
+            Call::ReadCrosshair { code } => {
+                let x = cfg::sharecode::decode(code.trim())
+                    .and_then(|c| c.to_model(overlay::screen_height() as u16))
+                    .map_err(words::sharecode)?;
+                // 码里没有的（开关、击杀动画）留着现在的
+                Ok(json!(Crosshair {
+                    shape: x.shape,
+                    size: x.size,
+                    gap: x.gap,
+                    thickness: x.thickness,
+                    outline: x.outline,
+                    color: x.color,
+                    opacity: x.opacity,
+                    dot: x.dot,
+                    ..self.brain.s.crosshair.clone()
+                }))
+            }
+            Call::ShareCrosshair => {
+                use cfg::sharecode::{encode, Crosshair as X};
+                let height = overlay::screen_height() as u16;
+                let code = X::from_model(&self.brain.s.crosshair, height).and_then(|c| encode(&c));
+                Ok(json!(code.map_err(words::sharecode)?))
+            }
             Call::IconFile { style, name } => {
                 let plain = !name.contains(['/', '\\', ':']) && !name.starts_with('.');
                 let file = self
@@ -582,6 +653,7 @@ impl Core {
                     }
                 }
             }
+            Msg::Key(p) => self.key(p, now),
             Msg::Show => self.show(),
             Msg::UiExit(pid) if self.ui.as_ref().is_some_and(|u| u.pid == pid) => {
                 let ui = self.ui.take().unwrap();
@@ -600,6 +672,7 @@ impl Core {
             }
             Msg::Probe(running, dir) => {
                 self.game.probed(running, dir, &self.brain.s);
+                self.tools();
                 if std::mem::take(&mut self.port_pending)
                     && self.game.port_changed(&self.brain.s).is_err()
                 {
@@ -690,6 +763,8 @@ impl Core {
         self.game
             .color(format!("cl_hud_color {}\n", self.brain.s.hud.base), now());
         self.game.write_color(now());
+        // 先放开画面，再写回灵敏度
+        drop(self.tools);
         drop(self.screen);
         drop(self.audio);
         drop(self.ui);
@@ -780,6 +855,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     audio.normalize(s.volume.normalize);
     let brain = Brain::new(s, lib, SystemTime::UNIX_EPOCH.elapsed()?.as_nanos() as u64);
     audio.preload(brain.paths());
+    let tools = tools::Tools::new((!test).then(|| bus.clone()));
+    let aim = aim::Aim::new(&data.dir);
     let mut core = Core {
         data,
         roots,
@@ -793,6 +870,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         server,
         brain,
         audio,
+        tools,
+        aim,
         screen: if test { None } else { Overlay::start().ok() },
         game,
         hud,
@@ -804,6 +883,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         port_pending,
     };
     core.look();
+    core.tools();
     if show {
         core.show()
     }

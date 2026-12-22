@@ -70,6 +70,35 @@ pub fn kind(k: K) -> &'static str {
         K::Flash => "闪光声音",
     }
 }
+pub fn map(id: &str) -> &str {
+    match id {
+        "de_dust2" => "炙热沙城",
+        "de_mirage" => "荒漠迷城",
+        "de_inferno" => "炼狱小镇",
+        "de_nuke" => "核子危机",
+        "de_overpass" => "死亡游乐园",
+        "de_vertigo" => "殒命大厦",
+        "de_ancient" => "远古遗迹",
+        "de_anubis" => "阿努比斯",
+        "de_train" => "列车停放站",
+        "de_cache" => "死城之谜",
+        "cs_office" => "办公室",
+        "cs_italy" => "意大利",
+        _ => id,
+    }
+}
+pub fn sharecode(e: cfg::sharecode::Error) -> &'static str {
+    use cfg::sharecode::Error as X;
+    match e {
+        X::Format | X::Checksum => {
+            "这不是准心分享码，或者抄漏了几位。它长这样：CSGO-xxxxx-xxxxx-xxxxx-xxxxx-xxxxx"
+        }
+        X::Version => "这个分享码比软件还新，等软件更新后再试",
+        X::Legacy => "这是 CS2 九月更新之前的旧码，游戏也不认了。在游戏里重新复制一次",
+        X::Range => "这个准心太大了，变不成分享码。把大小和空隙调小一点",
+        X::Custom => "自己画的准心没法变成分享码，游戏只认十字、圆和点",
+    }
+}
 /// 为什么没放出来
 pub fn why(code: &str) -> &'static str {
     match code {

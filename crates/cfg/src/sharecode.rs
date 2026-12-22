@@ -250,7 +250,12 @@ impl Crosshair {
         };
         Ok(Overlay {
             shape,
-            size: (self.length * k).round_ties_even().max(1.),
+            // 我们的圆环大小就是半径，不另算空隙
+            size: match shape {
+                Shape::Circle => ((self.gap + self.length) * k).round_ties_even(),
+                _ => (self.length * k).round_ties_even(),
+            }
+            .max(1.),
             gap: (self.gap * k).round_ties_even(),
             thickness: (self.thickness * k).round_ties_even().max(1.),
             outline: if self.outline_mode > 0 { 1. } else { 0. },
@@ -285,7 +290,10 @@ impl Crosshair {
             green: (rgb >> 8) as u8,
             blue: rgb as u8,
             alpha: quantize(m.opacity * 255., 255)? as u8,
-            gap: quantize(m.gap, 255)? as f32,
+            gap: match m.shape {
+                Shape::Circle => 0.,
+                _ => quantize(m.gap, 255)? as f32,
+            },
             length: quantize(m.size, 255)? as f32,
             thickness: quantize(m.thickness, 31)? as f32,
             dynamic_spread_limit: 255,

@@ -104,6 +104,11 @@ pub fn screen_height() -> u32 {
     (r.bottom - r.top).max(0) as u32
 }
 
+/// CS2 是不是正在前台
+pub fn in_game() -> bool {
+    window::is_game(unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() })
+}
+
 pub struct Overlay {
     tx: Option<Sender<Show>>,
     wake: window::Wake,

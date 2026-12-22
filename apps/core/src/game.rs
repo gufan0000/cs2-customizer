@@ -164,6 +164,10 @@ impl Game {
         self.refresh(s);
         Ok(())
     }
+    /// 装过文件的游戏目录
+    pub fn dir(&self) -> Option<&Path> {
+        self.dir.as_deref().filter(|_| self.installed)
+    }
     pub fn color(&mut self, text: String, now: u64) {
         self.color = Some(text);
         if self.installed {
@@ -196,7 +200,7 @@ impl Game {
         }
     }
 }
-fn apply(game: &Path, out: &cfg::Output) -> io::Result<()> {
+pub fn apply(game: &Path, out: &cfg::Output) -> io::Result<()> {
     cfg::apply(&cfg::plan(game, out)?)
 }
 fn needs_restart(game: &Path, start: SystemTime) -> bool {
