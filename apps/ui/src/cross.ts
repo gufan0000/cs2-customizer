@@ -6,13 +6,14 @@ export function crossSvg(x: Crosshair) {
   if (x.shape === 'custom') {
     const n = x.custom.length;
     x.custom.forEach((row, j) => [...row].forEach((c, i) => c === '1' && box((i - row.length / 2) * t, (j - n / 2) * t, t, t)));
-  } else if (x.shape === 'circle') d.push(`<circle r="${l + g}" fill="none" stroke="#000" stroke-width="${x.outline ? t + x.outline * 2 : 0}"/><circle r="${l + g}" fill="none" stroke="${x.color}" stroke-width="${t}"/>`);
-  else if (x.shape !== 'dot') {
+  } else if (x.shape === 'circle') d.push(`<circle r="${l}" fill="none" stroke="#000" stroke-width="${x.outline ? t + x.outline * 2 : 0}"/><circle r="${l}" fill="none" stroke="${x.color}" stroke-width="${t}"/>`);
+  else if (x.shape === 'dot') d.push(`<circle r="${t / 2}" fill="${x.color}" ${st}/>`);
+  else {
     box(-t / 2, g, t, l);
     box(-g - l, -t / 2, l, t);
     box(g, -t / 2, l, t);
     if (x.shape !== 't') box(-t / 2, -g - l, t, l);
   }
-  if (x.dot || x.shape === 'dot') box(-t / 2, -t / 2, t, t);
+  if (x.dot && x.shape !== 'dot') box(-t / 2, -t / 2, t, t);
   return `<g opacity="${x.opacity}">${d.join('')}</g>`;
 }

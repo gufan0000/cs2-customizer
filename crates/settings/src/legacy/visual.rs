@@ -119,10 +119,16 @@ fn crosshair(r: &mut Reader, c: &mut Crosshair) {
     let size = r.bounded("crosshair_size", 1., 500., 20.);
     c.size = match c.shape {
         CrosshairShape::Cross | CrosshairShape::T => ((size / 2.).floor() - c.gap).max(0.),
-        CrosshairShape::Dot => (size / 4.).floor().max(2.),
+        CrosshairShape::Dot => size,
         CrosshairShape::Circle => (size / 2.).floor().max(5.),
         CrosshairShape::Custom => size,
     };
+    // 新版这两种的大小看 thickness：点是直径，自己画的是一格多大
+    match c.shape {
+        CrosshairShape::Dot => c.thickness = (size / 4.).floor().max(2.) * 2.,
+        CrosshairShape::Custom => c.thickness = (size / 15.).max(1.),
+        _ => (),
+    }
     c.opacity = r.bounded("crosshair_alpha", 0., 255., 255.) / 255.;
     c.color = rgb(r, "crosshair_color", false);
     if let Some(v) = r.opt("crosshair_color_custom", None) {
