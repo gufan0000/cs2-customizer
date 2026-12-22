@@ -8,3 +8,6 @@ license.workspace = true
 model.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
+encoding_rs = "0.8"
+image = { version = "0.25", default-features = false, features = ["png", "gif", "webp", "jpeg"] }
