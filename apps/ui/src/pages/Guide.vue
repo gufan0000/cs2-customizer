@@ -9,9 +9,10 @@ import KitGrid from '../parts/KitGrid.vue';
 const STEPS = ['连上游戏', '挑一套', '进游戏'], kit = computed(() => kitNow(s));
 async function pick() { const [d] = await choose(true); if (d) { s.general.gameDir = d; await flush(); } }
 async function step(n: number) {
+  const first = ui.step === 1 && n > 1;
   ui.step = n;
   if (n === 2 && !ui.imported) kill(3, { quiet: true });
-  if (n === 2 && status.gameDir && !status.gameFilesOk) await call({ cmd: 'repairGame' }).catch(e => toast(typeof e === 'string' ? e : '游戏里的文件没放好，进软件后点「没反应？」'));
+  if (first && status.gameDir && !status.gameFilesOk) await call({ cmd: 'repairGame' }).catch(e => toast(typeof e === 'string' ? e : '游戏里的文件没放好，进软件后点「没反应？」'));
 }
 function done() { s.general.onboarded = true; go('home'); kill(5, { who: 'Finn' }); toast('可以用了。改什么都会马上生效，不用保存'); }
 </script>

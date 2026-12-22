@@ -97,7 +97,12 @@ impl Arms {
                 }
             }
         }
-        let ttl = if self.held().is_some() { 1200 } else { 600 };
+        // 打完一枪马上换刀跑，击杀那一包会晚一拍，还算枪的；拿刀久一点就是刀杀
+        let ttl = match self.held().map(|w| w.class) {
+            Some(WeaponClass::Knife) => 300,
+            Some(_) => 1200,
+            None => 600,
+        };
         self.fired
             .filter(|(t, _)| at.saturating_sub(*t) <= ttl)
             .map(|(_, w)| w)

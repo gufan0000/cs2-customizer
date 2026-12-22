@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{
     http::{header, Response, StatusCode},
-    Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    Emitter, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 use windows::{
     core::{w, HSTRING},
@@ -163,8 +163,8 @@ fn main() {
             let size = load_size().unwrap_or(Size { w: 1280., h: 820., max: false });
             let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
                 .title("帆派助手")
-                .inner_size(size.w.max(760.), size.h.max(560.))
-                .min_inner_size(760., 560.)
+                .inner_size(size.w.max(900.), size.h.max(640.))
+                .min_inner_size(900., 640.)
                 .center()
                 .decorations(false)
                 .shadow(true)

@@ -121,3 +121,7 @@ select,.txt{height:38px;border:1px solid var(--line);border-radius:var(--r);back
 .sl{grid-template-columns:78px minmax(0,1fr) minmax(60px,auto)}.sl output{white-space:nowrap}.wave.one{max-width:460px}
 /* 窗口按钮：窗口没有系统标题栏，顶栏空白处可以拖动 */
 .winb{display:flex;margin-right:calc(var(--gut)*-1);align-self:flex-start}.winb button{width:46px;height:40px;display:grid;place-items:center;color:var(--mid)}.winb button:hover{background:#ffffff1f;color:#fff}.winb button:last-child:hover{background:#c42b1c}.winb svg{width:11px;height:11px;fill:none;stroke:currentColor;stroke-width:1.1}
+/* 矮窗口：16 项功能一屏放完，不用滚 */
+@media(max-height:700px) and (min-width:761px){#dir{padding:2px 0 4px}#dir div{height:28px}#dir h2{padding:6px 16px 0;font-size:13px}}
+@media(max-height:800px) and (min-width:761px){.bigtxt #dir{padding:2px 0 4px}.bigtxt #dir div{height:28px}.bigtxt #dir h2{padding:5px 16px 0;font-size:13px}}
+p,small{text-wrap:pretty}

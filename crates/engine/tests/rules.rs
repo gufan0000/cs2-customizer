@@ -244,7 +244,7 @@ fn r14_r18_fire_then_knife() {
     kills(&mut p, 2, 0);
     assert_eq!(send(&mut e, 200, &p), [kill(2, false, "awp")]);
     kills(&mut p, 3, 0);
-    assert_eq!(send(&mut e, 1500, &p), [kill(3, false, "knife")]);
+    assert_eq!(send(&mut e, 500, &p), [kill(3, false, "knife")]);
 }
 
 #[test]

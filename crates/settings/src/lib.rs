@@ -1,1 +1,25 @@
+//! 一个 Store 由核心独占。修订号只在这次打开期间有效。
+mod legacy;
+mod normalize;
+mod store;
 
+pub use legacy::{import_kits, import_legacy};
+pub use normalize::normalize;
+use std::{env, path::PathBuf};
+pub use store::{Opened, SetError, Store};
+
+fn directory(key: &str, name: &str) -> PathBuf {
+    env::var_os(key)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env::var_os("LOCALAPPDATA").unwrap_or_default()).join(name)
+        })
+}
+pub fn data_dir() -> PathBuf {
+    directory("FANPAI_DATA_DIR", "FanPai")
+}
+pub fn legacy_dir() -> Option<PathBuf> {
+    let dir = directory("FANPAI_CONFIG_DIR", "FanTool");
+    dir.join("config.json").is_file().then_some(dir)
+}

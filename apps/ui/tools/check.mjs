@@ -1,0 +1,333 @@
+// 真点一遍主要操作：先 npm run dev，再 node tools/check.mjs <new|edit|reach|contrast|perf>。无窗口、静音。
+// new=新手路径和搜索，edit=修改与撤销，reach=好不好找、纯键盘，contrast=看不看得清，perf=静止时重画多少（单独跑，别和别的一起）
+import { chromium } from 'playwright-core';
+
+const group = process.argv[2];
+const b = await chromium.launch({ channel: 'msedge', headless: true, args: ['--mute-audio', '--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist'] });
+const p = await b.newPage({ viewport: { width: 1280, height: 820 } });
+p.setDefaultTimeout(6000);
+const err = [];
+p.on('pageerror', e => err.push(e.message));
+p.on('console', m => m.type() === 'error' && err.push(m.text().slice(0, 300)));
+
+let bad = 0;
+const ok = (name, v, x = '') => {
+  if (!v) bad++;
+  console.log(v ? '过  ' : '不过', name, v ? '' : x);
+};
+const ev = (f, a) => p.evaluate(f, a);
+const txt = q => p.textContent(q);
+const wait = ms => p.waitForTimeout(ms);
+const load = async (query = '') => {
+  await p.goto(`http://127.0.0.1:5199/?dev${query}`);
+  await p.waitForFunction(() => window.__ui?.fx?.ready);
+};
+const nav = n => p.click(`#nav button:has-text("${n}")`);
+const fn = n => p.click(`#dir .it button:text-is("${n}")`);
+const sw = n => `#dir [role=switch][aria-label="${n}"]`;
+const fix = () => p.click('#dlg .btn.big');
+const find = async q => {
+  await p.fill('#find', q);
+  return p.$$eval('#hits b', l => l.map(e => e.textContent));
+};
+const closeHelp = () => p.click('#dlg .x');
+
+await load();
+if (group !== 'new') {
+  await ev(() => {
+    __ui.s.general.onboarded = true;
+    __ui.kit('hot');
+    __ui.go('home');
+  });
+  await wait(400);
+}
+
+const GROUPS = {
+  async new() {
+    ok('第一次打开先进引导', (await txt('.guide h1')) === '先连上 CS2');
+    await p.click('.guide .go');
+    await p.click('.guide .kit:nth-child(2)');
+    await wait(150);
+    ok('选整套：特效、音效一起换', await ev(() => __ui.s.effects.preset === 'blueStorm' && __ui.s.killSound.style === '莲华'));
+    ok('打开的声音都有选好的素材', await ev(() => !!__ui.s.gunSound.style && !!__ui.s.switchSound.style && !!__ui.s.cues.death));
+    ok('按钮写出选中的名字', (await txt('.guide .go')).includes('赛博风暴'));
+    await p.click('.guide .go');
+    ok('第三步写了无边框窗口化', (await txt('.todo')).includes('无边框窗口化'));
+    await p.click('.guide .go');
+    ok('回到总览且保留选择', (await txt('.home h1')) === '赛博风暴');
+    await wait(500);
+    await load();
+    ok('第二次打开不再引导', await p.isVisible('.home'));
+
+    await p.click('.live');
+    await p.click('.asks button:text-is("没声音")');
+    ok('没声音：设置正常时给游戏外的办法', (await txt('#dlg')).includes('都正常'));
+    await closeHelp();
+    await ev(() => { __ui.s.volume.master = 0; });
+    await p.click('.live');
+    await p.click('.asks button:text-is("没声音")');
+    ok('没声音：认出音量是 0', (await txt('#dlg')).includes('调到 0'));
+    await fix();
+    ok('一键修好', await ev(() => __ui.s.volume.master === 0.6 && !document.querySelector('#dlg')));
+    await p.click(sw('准心'));
+    await p.click('.live');
+    await p.click('.asks button:text-is("准心不见了")');
+    await fix();
+    ok('准心关着：一键打开', await ev(() => __ui.s.crosshair.on));
+
+    const WANT = { 没声音: '没声音', 没反应: '帮我查问题', 游戏里看不到特效: '没特效', 准星: '准心', 声音太大: '总音量', 烟雾弹: '道具瞄点', 刺眼: '闪光弹变色', 换子弹: '切枪换弹声', 放大镜: '右键放大', 还原: '备份和恢复', 热键: '快捷键', 左手: '持枪位置', 杀人声音: '击杀音效', 抖音: '阵亡后刷视频', 麦克风: '按键放声音', 自启: '开机启动', 掉帧: '游戏变卡', 死斗模式: '死斗怎么算连杀' };
+    for (const [q, w] of Object.entries(WANT)) {
+      const t = await find(q);
+      ok(`搜「${q}」第一条对`, t[0] === w, t.slice(0, 3).join('、'));
+    }
+    await find('放大镜');
+    await p.press('#find', 'Enter');
+    ok('回车直达', (await txt('#main h1')) === '右键放大');
+    await find('zzzz');
+    ok('搜不到时给提示', (await txt('#hits')).includes('换个说法'));
+    await p.press('#find', 'Escape');
+    await nav('设置');
+    await p.click('#main button:text-is("开始")');
+    ok('设置里能重走引导', await p.isVisible('.guide'));
+
+    await load('&imported');
+    await ev(() => { __ui.go('guide'); });
+    ok('搬家后说清搬了多少、哪里变了', /214/.test(await txt('.guide')) && (await txt('.guide')).includes('死亡音效'));
+    await load('&nogame');
+    await ev(() => { __ui.go('guide'); });
+    ok('找不到游戏时让用户自己选', (await txt('.guide .go')) === '选 CS2 文件夹');
+    await load('&broken');
+    await ev(() => { __ui.s.general.onboarded = true; __ui.go('home'); });
+    await p.click('.live');
+    ok('文件坏了：打开排查就看到修复按钮', await p.isVisible('#dlg button:text-is("帮我重新装好")'));
+  },
+
+  async edit() {
+    await p.keyboard.press('4');
+    await wait(80);
+    ok('按 4 出四杀', await ev(() => __ui.stage.shout === '四杀' && __ui.fx.em?.n === 4));
+    await nav('设置');
+    ok('切页后不留残影', await ev(() => !__ui.stage.show));
+    await nav('总览');
+    await p.click('.home .kit:nth-child(3)');
+    await wait(80);
+    ok('换整套', (await txt('.home h1')) === '专心上分');
+    await p.keyboard.press('Control+z');
+    await wait(80);
+    ok('Ctrl+Z 撤销整套', (await txt('.home h1')) === '热血连杀');
+    await p.click('.pickbar button:nth-child(2)');
+    await p.click('.efs .ef:nth-child(5)');
+    ok('只换特效后变成我的搭配', (await txt('.home h1')) === '我的搭配' && await ev(() => __ui.s.killSound.style === '塑水'));
+    await p.click(sw('击杀图标'));
+    ok('功能表关掉图标', await ev(() => !__ui.s.killIcon.on));
+    await p.click('#undo');
+    await wait(80);
+    ok('撤销按钮把图标打开', await ev(() => __ui.s.killIcon.on));
+
+    await fn('击杀音效');
+    await p.click('.packs button:nth-child(2)');
+    ok('默认改所有枪', await ev(() => __ui.s.killSound.style === 'CF'));
+    await p.click('.gun:text-is("AWP")');
+    await p.click('.packs button:nth-child(1)');
+    ok('单独改一把', await ev(() => __ui.s.killSound.perWeapon.awp === '21冠军' && __ui.s.killSound.style === 'CF'));
+    await p.click('button:text-is("一次选多把")');
+    await p.click('.gun:has-text("M4A4")');
+    await p.click('.gun:has-text("AUG")');
+    await p.click('.packs button:nth-child(3)');
+    ok('不按 Ctrl 也能多选', await ev(() => ['awp', 'm4a1', 'aug'].every(k => __ui.s.killSound.perWeapon[k] === '塑水')));
+    await p.click('button:text-is("改回和所有枪一样")');
+    ok('改回和所有枪一样', await ev(() => !Object.keys(__ui.s.killSound.perWeapon).length));
+
+    await fn('准心');
+    await p.click('.crs button:nth-child(6)');
+    ok('一点换成圆环准心', await ev(() => __ui.s.crosshair.shape === 'circle'));
+    ok('复杂项默认收起', !(await p.isVisible('text=中间空隙')));
+    await p.click('.fold:text-is("更多调整")');
+    ok('展开后能细调', await p.isVisible('text=中间空隙'));
+    await p.click('button:text-is("这一项恢复默认")');
+    await wait(80);
+    ok('这一项恢复默认', await ev(() => __ui.s.crosshair.shape === 'cross' && __ui.s.crosshair.gap === 4));
+    await fn('屏幕特效');
+    await p.click('button:text-is("轻一点")');
+    ok('特效强度调轻', await ev(() => __ui.s.effects.strength === 0.55));
+    await fn('闪光弹变色');
+    await p.click('button:text-is("被闪一次试试")');
+    await wait(120);
+    ok('闪光', await ev(() => __ui.fx.flash > 0.4));
+
+    await fn('换掉枪声');
+    ok('关掉再打开，原来的选择还在', await (async () => {
+      const was = await ev(() => __ui.s.gunSound.style);
+      await p.click(sw('换掉枪声'));
+      await p.click(sw('换掉枪声'));
+      return was && was === await ev(() => __ui.s.gunSound.style);
+    })());
+    await nav('设置');
+    await p.click('[role=tab]:text-is("备份和恢复")');
+    await p.fill('#main input.txt', '上分用');
+    await p.click('button:text-is("存下来")');
+    await p.waitForSelector('#main :text-is("上分用")');
+    const before = await ev(() => JSON.stringify(__ui.s.effects));
+    await p.click('button:text-is("恢复默认")');
+    ok('全部恢复默认', await ev(b => JSON.stringify(__ui.s.effects) !== b, before));
+    await p.click('#toast button');
+    await wait(80);
+    ok('恢复默认也能撤销', await ev(b => JSON.stringify(__ui.s.effects) === b, before));
+    await wait(600);
+    const now = await ev(() => JSON.stringify(__ui.s));
+    await load();
+    ok('改的东西都存下来了', await ev(n => { const srt = v => v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => [k, srt(x)])) : v; return JSON.stringify(srt(JSON.parse(n))) === JSON.stringify(srt(JSON.parse(JSON.stringify(__ui.s)))); }, now));
+  },
+
+  async reach() {
+    const names = await p.$$eval('#dir .it button:first-child', l => l.map(e => e.textContent));
+    const pos = {};
+    const miss = [];
+    const moved = [];
+    const title = [];
+    for (const from of ['总览', '素材库', '设置', ...names]) {
+      if (names.includes(from)) {
+        await fn(from);
+        if ((await txt('#main h1')) !== from) title.push(from);
+      } else await nav(from);
+      const at = await p.$$eval('#dir .it button:first-child', l => l.map(e => {
+        const r = e.getBoundingClientRect();
+        return [e.textContent, Math.round(r.x), Math.round(r.y), r.bottom <= innerHeight && r.height >= 30 && document.elementFromPoint(r.x + 20, r.y + r.height / 2) === e];
+      }));
+      for (const [n, x, y, see] of at) {
+        if (!see) miss.push(`${from}>${n}`);
+        pos[n] ??= `${x},${y}`;
+        if (pos[n] !== `${x},${y}`) moved.push(`${from}>${n}`);
+      }
+      if (at.length !== 16) miss.push(`${from}只有${at.length}`);
+    }
+    ok(`${names.length} 个功能，任何页面都看得见、点一下就到`, !miss.length, miss.slice(0, 4));
+    ok('功能表每页位置不变', !moved.length, moved.slice(0, 4));
+    ok('点进去的标题和表里同名', !title.length, title);
+
+    await fn('准心');
+    const was = await ev(() => __ui.s.crosshair.on);
+    await p.click('#main .hd [role=switch]');
+    ok('页内开关和功能表同步', (await p.getAttribute(sw('准心'), 'aria-checked')) === String(!was));
+    await p.click(sw('准心'));
+    await nav('总览');
+    await p.focus('#dir .it button:text-is("击杀音效")');
+    for (const k of ['ArrowDown', 'ArrowDown', 'Enter']) await p.keyboard.press(k);
+    ok('键盘：上下键选、回车进、焦点不丢', (await txt('#main h1')) === '换掉枪声' && await ev(() => document.activeElement?.textContent === '换掉枪声'));
+    await p.keyboard.press('/');
+    ok('按 / 到搜索，空着也给例子', await ev(() => document.activeElement.id === 'find' && document.querySelectorAll('#hits button').length === 5));
+    await p.keyboard.press('Escape');
+    await fn('准心');
+    await p.focus('.crs button:nth-child(3)');
+    await p.keyboard.press('Enter');
+    ok('键盘改完，焦点还在原处', await ev(() => document.activeElement === document.querySelectorAll('.crs button')[2]));
+    await nav('总览');
+    await p.click('.all');
+    await wait(700);
+    ok('五连杀时界面退场', await ev(() => +getComputedStyle(document.querySelector('#dir')).opacity < 0.05));
+    await p.keyboard.press('Escape');
+    await wait(500);
+    ok('按 Esc 马上回来', await ev(() => +getComputedStyle(document.querySelector('#dir')).opacity > 0.9));
+    await wait(3000);
+    await ev(() => { __ui.s.general.bigText = true; });
+    await wait(80);
+    ok('大字号时功能表也放得下', await ev(() => { const d = document.querySelector('#dir'); return d.scrollHeight - d.clientHeight < 2; }));
+    await ev(() => { __ui.s.general.bigText = false; });
+
+    // 每一页：按钮、开关、滑块都要有名字，读屏和键盘才用得了
+    const noname = [];
+    for (const n of names) {
+      await fn(n);
+      for (const f of await p.$$('#main .fold[aria-expanded=false]')) await f.click();
+      noname.push(...await p.$$eval('#main button,#main input,#main select', (l, n) => l.filter(e => !(e.getAttribute('aria-label') || e.textContent.trim() || e.labels?.length)).map(e => `${n}:${e.className || e.type}`), n));
+    }
+    ok('每个控件都有名字', !noname.length, noname.slice(0, 6));
+
+  },
+
+  async contrast() {
+    // 对比度：文字藏起来拍背景，取文字框里最不利的一成来算
+    const low = [];
+    let n = 0;
+    for (const go of [() => nav('总览'), () => fn('击杀音效'), () => fn('屏幕特效'), () => fn('准心'), () => fn('血量变色'), () => fn('阵亡后放歌'), () => nav('素材库'), () => nav('设置')]) {
+      await go();
+      await wait(900);
+      const els = await ev(() => {
+        const o = [];
+        for (const e of document.querySelectorAll('#top *,#dir *,#main *,#hud *')) {
+          const t = [...e.childNodes].filter(n => n.nodeType === 3 && n.data.trim());
+          if (!t.length || e.closest('[disabled],svg,option') || !e.checkVisibility()) continue;
+          const g = document.createRange();
+          g.selectNodeContents(t[0]);
+          const r = g.getBoundingClientRect();
+          if (r.width < 4 || r.y < 0 || r.bottom > innerHeight || r.right > innerWidth) continue;
+          const c = getComputedStyle(e);
+          o.push({ t: t[0].data.trim().slice(0, 12), c: c.color, big: parseFloat(c.fontSize) >= 24, r: [r.x, r.y, r.width, r.height] });
+        }
+        return o;
+      });
+      n += els.length;
+      const st = await p.addStyleTag({ content: '*{color:transparent!important;text-shadow:none!important}' });
+      const png = (await p.screenshot()).toString('base64');
+      await st.evaluate(e => e.remove());
+      low.push(...await ev(async ([els, png]) => {
+        const im = new Image();
+        im.src = `data:image/png;base64,${png}`;
+        await im.decode();
+        const c = document.createElement('canvas');
+        c.width = im.width;
+        c.height = im.height;
+        const x = c.getContext('2d');
+        x.drawImage(im, 0, 0);
+        const f = v => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+        const lum = (r, g, b) => 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+        return els.map(e => {
+          const [r, g, b, a = 1] = e.c.match(/[\d.]+/g).map(Number);
+          const d = x.getImageData(...e.r.map(Math.round)).data;
+          const L = [];
+          for (let i = 0; i < d.length; i += 16) L.push(lum(d[i], d[i + 1], d[i + 2]));
+          L.sort((p, q) => p - q);
+          const T = lum(r, g, b);
+          const B = T > 0.3 ? L[Math.floor(L.length * 0.9)] : L[Math.floor(L.length * 0.1)];
+          const Tm = T * a + B * (1 - a);
+          return [e.t, +((Math.max(Tm, B) + 0.05) / (Math.min(Tm, B) + 0.05)).toFixed(1), e.big ? 3 : 4.5];
+        }).filter(v => v[1] < v[2]);
+      }, [els, png]));
+    }
+    ok(`平时 ${n} 处文字对比度达标`, n > 200 && !low.length, JSON.stringify(low.slice(0, 12)));
+  },
+
+  async perf() {
+    const m = await ev(async () => {
+      const f = __ui.fx;
+      const d0 = f.draw.bind(f);
+      let n = 0;
+      f.draw = t => { d0(t); n++; };
+      const w = ms => new Promise(r => setTimeout(r, ms));
+      const run = async (go, ms) => {
+        n = 0;
+        go();
+        const s = performance.now();
+        await w(ms);
+        return Math.round((n / (performance.now() - s)) * 1000);
+      };
+      const five = await run(() => __ui.kill(5, { quiet: true, force: 'both' }), 1500);
+      await w(2600);
+      const idle = await run(() => {}, 1500);
+      __ui.go('set');
+      await w(1500);
+      return { five, idle, set: await run(() => {}, 1500) };
+    });
+    console.log('帧/秒', JSON.stringify(m));
+    ok('静止时不全速重画，看不见画面时不画', m.idle < 20 && m.set === 0);
+  },
+};
+try {
+  await GROUPS[group]();
+} catch (e) {
+  ok('走到底没有卡住', false, String(e).split('\n').slice(0, 6).join(' | '));
+}
+ok('没有脚本错误', !err.length, err.slice(0, 3));
+console.log(group, bad ? `有 ${bad} 项不过` : '全过');
+await b.close();
+process.exitCode = bad ? 1 : 0;
