@@ -98,12 +98,11 @@ pub(super) fn command(exe: &Path, profile: &Path, s: &Settings) -> Result<Vec<u1
         "--disable-background-mode".into(),
         "--disable-features=EdgeSyncPromo,SyncPromo,PrivacySandboxSettings4".into(),
         "--autoplay-policy=no-user-gesture-required".into(),
+        // 只开给本机，端口每次随机；暂停、接着播、调抖音的画面都走它
+        "--remote-debugging-port=0".into(),
     ];
     if s.mobile {
         args.push(format!("--user-agent={UA}"));
-    }
-    if s.platform == "douyin" {
-        args.push("--remote-debugging-port=0".into());
     }
     // 每项独立加引号，拒绝可能提前结束引号或截断命令行的输入。
     if args
@@ -257,8 +256,8 @@ pub(super) struct Browser {
     /// 抖音的画面调好了没有；别的网站不用调
     adjust: Option<Arc<AtomicBool>>,
     pending: Option<super::feed::Adjustment>,
-    /// 刚又弹出来，还要再催一次播放
-    nudge: bool,
+    /// 正在让网页暂停或接着播
+    playing: Option<super::feed::Adjustment>,
 }
 
 impl Browser {
@@ -273,7 +272,7 @@ impl Browser {
             com: false,
             adjust: None,
             pending: None,
-            nudge: false,
+            playing: None,
         }
     }
 }
@@ -316,27 +315,26 @@ impl Backend for Browser {
         window::place(job, h, s, preview)?;
         if resume {
             job.mute(false).map_err(|_| Why::Audio)?;
-            window::media(job, h, 46)?;
-            self.nudge = true;
+            self.playing = super::feed::play(&self.profile, job, true);
         }
         Ok(true)
     }
     fn hide(&mut self) -> Result<(), Why> {
         self.pending = None;
-        self.nudge = false;
         let job = self.job.as_ref().ok_or(Why::Window)?;
         let h = self.hwnd;
-        let pause = window::media(job, h, 47);
+        self.playing = super::feed::play(&self.profile, job, false);
         let mute = job.mute(true).map_err(|_| Why::Audio);
         window::hide(job, h)?;
         // 一路都没找到，说明它可能待会儿才出声，留着就没人管了
         if mute? == 0 {
             self.close()
         }
-        pause
+        Ok(())
     }
     fn close(&mut self) {
         self.pending = None;
+        self.playing = None;
         if let Some(job) = self.job.take() {
             unsafe {
                 if window::owned(&job, self.hwnd) {
@@ -361,10 +359,6 @@ impl Backend for Browser {
     }
     fn feed(&mut self) {
         let Some(job) = &self.job else { return };
-        // 刚露面时网页还没醒，头一次的「播放」可能没人理
-        if std::mem::take(&mut self.nudge) {
-            let _ = window::media(job, self.hwnd, 46);
-        }
         // 上次没来得及还原的静音
         let _ = job.mute(false);
         if let Some(done) = &self.adjust {

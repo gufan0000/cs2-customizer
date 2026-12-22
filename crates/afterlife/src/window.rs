@@ -6,7 +6,7 @@ use windows::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
         System::Threading::*,
-        UI::{HiDpi::*, WindowsAndMessaging::*},
+        UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
 };
 
@@ -125,16 +125,37 @@ fn transfer(job: &Job, h: HWND, g: HWND, to_game: bool) -> bool {
             return true;
         }
         let tid = GetCurrentThreadId();
-        let other = GetWindowThreadProcessId(from, None);
-        let attached = AttachThreadInput(tid, other, true).as_bool();
-        if GetForegroundWindow() == from && owned(job, h) && game(g) {
+        // 系统只让「刚有过输入」的程序换前台，还会不声不响地拒绝：先发一个不动的鼠标事件，再看真换过去没有。
+        for _ in 0..6 {
+            if !game(g) || !owned(job, h) {
+                return true;
+            }
+            let still = INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT::default(),
+                },
+            };
+            SendInput(&[still], size_of::<INPUT>() as i32);
+            let other = GetWindowThreadProcessId(from, None);
+            let attached = AttachThreadInput(tid, other, true).as_bool();
             let _ = SetForegroundWindow(to);
+            if attached {
+                let _ = AttachThreadInput(tid, other, false);
+            }
+            for _ in 0..5 {
+                let now = GetForegroundWindow();
+                if now == to {
+                    return true;
+                }
+                // 玩家自己切去了别处，不抢
+                if now != from && !now.is_invalid() {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
         }
-        if attached {
-            let _ = AttachThreadInput(tid, other, false);
-        }
-        // 系统前台锁可能静默拒绝，不能只看错误码。
-        GetForegroundWindow() == to
+        false
     }
 }
 
@@ -208,20 +229,6 @@ pub(super) fn place(job: &Job, h: HWND, s: &Settings, preview: bool) -> Result<(
     }
 }
 
-pub(super) fn media(job: &Job, h: HWND, id: isize) -> Result<(), Why> {
-    if !owned(job, h) {
-        return Err(Why::Window);
-    }
-    unsafe {
-        PostMessageW(
-            Some(h),
-            WM_APPCOMMAND,
-            WPARAM(h.0 as usize),
-            LPARAM(id << 16),
-        )
-        .map_err(|_| Why::Audio)
-    }
-}
 pub(super) fn hide(job: &Job, h: HWND) -> Result<(), Why> {
     unsafe {
         // 隐藏会触发系统另选前台，必须趁原窗口还在时核实并移交。

@@ -1,3 +1,4 @@
+//! 和自己开的浏览器说话：收起时让网页暂停，弹出时接着播。
 //! 抖音第二次打开会跳到精选网格，偶尔还会停在出错页。替玩家点到「推荐」、刷新一次，看到视频就收手。
 use super::browser::Job;
 use serde_json::{json, Value};
@@ -47,7 +48,7 @@ impl Drop for Adjustment {
     }
 }
 
-pub(super) fn adjust(profile: &Path, job: &Job, done: Arc<AtomicBool>) -> Option<Adjustment> {
+fn endpoint(profile: &Path, job: &Job) -> Option<(u16, String)> {
     let file = fs::read_to_string(profile.join("DevToolsActivePort")).ok()?;
     let mut lines = file.lines();
     let port = lines.next()?.parse().ok()?;
@@ -59,9 +60,50 @@ pub(super) fn adjust(profile: &Path, job: &Job, done: Arc<AtomicBool>) -> Option
     {
         return None;
     }
+    Some((port, path.to_owned()))
+}
+
+/// 收起时记下哪些在播、停掉；弹出时只接着放这些，玩家自己暂停的不碰。
+/// 不用媒体键：浏览器把「播放」「暂停」都当切换，还会晚到。
+pub(super) fn play(profile: &Path, job: &Job, on: bool) -> Option<Adjustment> {
+    let (port, path) = endpoint(profile, job)?;
     let cancel = Arc::new(AtomicBool::new(false));
     let guard = Adjustment(cancel.clone());
-    let path = path.to_owned();
+    let script = if on {
+        "for(const v of document.querySelectorAll('video,audio'))if(v.fanpai){v.fanpai=false;v.play()}"
+    } else {
+        "for(const v of document.querySelectorAll('video,audio'))if(!v.paused){v.fanpai=true;v.pause()}"
+    };
+    let run = move || {
+        let mut page = Page::open(port, &path, &cancel)?;
+        for target in page.targets()? {
+            page.attach(&target)?;
+            page.call(
+                "Runtime.evaluate",
+                json!({"expression":script,"userGesture":true}),
+            )?;
+        }
+        Some(())
+    };
+    thread::Builder::new()
+        .name("afterlife-play".into())
+        .spawn(move || {
+            // 整机正忙时可能超时，重复做一遍没有害处
+            for _ in 0..4 {
+                if run().is_some() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(200));
+            }
+        })
+        .ok()?;
+    Some(guard)
+}
+
+pub(super) fn adjust(profile: &Path, job: &Job, done: Arc<AtomicBool>) -> Option<Adjustment> {
+    let (port, path) = endpoint(profile, job)?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let guard = Adjustment(cancel.clone());
     // 调试端点卡住时不能拖住复活；隐藏会撤销后续点击，关闭作业会断开连接。
     thread::Builder::new()
         .name("afterlife-feed".into())
@@ -111,6 +153,8 @@ impl Drop for Http {
 
 struct Page {
     socket: Http,
+    // 连着的时候都得留着
+    _keep: [Http; 3],
     session: Option<String>,
     id: u32,
     cancel: Arc<AtomicBool>,
@@ -123,6 +167,64 @@ enum Seen {
     Loading,
 }
 impl Page {
+    fn open(port: u16, path: &str, cancel: &Arc<AtomicBool>) -> Option<Self> {
+        unsafe {
+            let client = Http::new(WinHttpOpen(
+                w!("afterlife"),
+                WINHTTP_ACCESS_TYPE_NO_PROXY,
+                None,
+                None,
+                0,
+            ))?;
+            WinHttpSetTimeouts(client.0, 300, 300, 300, 500).ok()?;
+            let conn = Http::new(WinHttpConnect(client.0, w!("127.0.0.1"), port, 0))?;
+            let req = Http::new(WinHttpOpenRequest(
+                conn.0,
+                w!("GET"),
+                &HSTRING::from(path),
+                None,
+                None,
+                null(),
+                WINHTTP_OPEN_REQUEST_FLAGS(0),
+            ))?;
+            WinHttpSetOption(
+                Some(req.0),
+                WINHTTP_OPTION_DISABLE_FEATURE,
+                Some(&WINHTTP_DISABLE_REDIRECTS.to_ne_bytes()),
+            )
+            .ok()?;
+            WinHttpSetOption(Some(req.0), WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, None).ok()?;
+            WinHttpSendRequest(req.0, None, None, 0, 0, 0).ok()?;
+            WinHttpReceiveResponse(req.0, std::ptr::null_mut()).ok()?;
+            let socket = Http::new(WinHttpWebSocketCompleteUpgrade(req.0, None))?;
+            Some(Self {
+                socket,
+                _keep: [req, conn, client],
+                session: None,
+                id: 0,
+                cancel: cancel.clone(),
+            })
+        }
+    }
+    fn targets(&mut self) -> Option<Vec<Value>> {
+        let all = self.call("Target.getTargets", json!({}))?;
+        let all = all["targetInfos"].as_array()?;
+        Some(
+            all.iter()
+                .filter(|t| t["type"] == "page")
+                .cloned()
+                .collect(),
+        )
+    }
+    fn attach(&mut self, target: &Value) -> Option<()> {
+        self.session = None;
+        let r = self.call(
+            "Target.attachToTarget",
+            json!({"targetId":target["targetId"],"flatten":true}),
+        )?;
+        self.session = Some(r["sessionId"].as_str()?.to_owned());
+        Some(())
+    }
     /// 找到几个，最多给 32 个
     fn find(&mut self, query: &str) -> Option<Vec<Value>> {
         let r = self.call("DOM.performSearch", json!({ "query": query }))?;
@@ -224,74 +326,31 @@ pub(super) fn landing(url: &str) -> bool {
 }
 
 fn look(port: u16, path: &str, cancel: &Arc<AtomicBool>, slow: bool) -> Option<Seen> {
-    unsafe {
-        let client = Http::new(WinHttpOpen(
-            w!("afterlife"),
-            WINHTTP_ACCESS_TYPE_NO_PROXY,
-            None,
-            None,
-            0,
-        ))?;
-        WinHttpSetTimeouts(client.0, 300, 300, 300, 500).ok()?;
-        let conn = Http::new(WinHttpConnect(client.0, w!("127.0.0.1"), port, 0))?;
-        let req = Http::new(WinHttpOpenRequest(
-            conn.0,
-            w!("GET"),
-            &HSTRING::from(path),
-            None,
-            None,
-            null(),
-            WINHTTP_OPEN_REQUEST_FLAGS(0),
-        ))?;
-        WinHttpSetOption(
-            Some(req.0),
-            WINHTTP_OPTION_DISABLE_FEATURE,
-            Some(&WINHTTP_DISABLE_REDIRECTS.to_ne_bytes()),
-        )
-        .ok()?;
-        WinHttpSetOption(Some(req.0), WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, None).ok()?;
-        WinHttpSendRequest(req.0, None, None, 0, 0, 0).ok()?;
-        WinHttpReceiveResponse(req.0, std::ptr::null_mut()).ok()?;
-        let socket = Http::new(WinHttpWebSocketCompleteUpgrade(req.0, None))?;
-        let mut page = Page {
-            socket,
-            session: None,
-            id: 0,
-            cancel: cancel.clone(),
-        };
-        let targets = page.call("Target.getTargets", json!({}))?;
-        let mut pages = targets["targetInfos"]
-            .as_array()?
-            .iter()
-            .filter(|t| t["type"] == "page");
-        let target = pages.next()?;
-        let url = target["url"].as_str()?;
-        if pages.next().is_some() || !url.starts_with("https://www.douyin.com/") {
-            return None;
-        }
-        let landed = landing(url);
-        let attached = page.call(
-            "Target.attachToTarget",
-            json!({"targetId":target["targetId"],"flatten":true}),
-        )?;
-        page.session = Some(attached["sessionId"].as_str()?.to_owned());
-        page.call("DOM.enable", json!({}))?;
-        page.call("DOM.getDocument", json!({"depth":1}))?;
-        if landed {
-            return page.recommend();
-        }
-        if !page.find("//video")?.is_empty() {
-            return Some(Seen::Video);
-        }
-        // 正在登录的不能刷新，会把刚填的冲掉
-        let stuck = slow
-            && page
-                .find("//input[contains(@placeholder,'手机号')]")?
-                .is_empty();
-        if stuck || !page.find("//*[text()='服务器出现问题']")?.is_empty() {
-            page.call("Page.reload", json!({}))?;
-            return Some(Seen::Fixed);
-        }
+    let mut page = Page::open(port, path, cancel)?;
+    let targets = page.targets()?;
+    let [target] = &targets[..] else { return None };
+    let url = target["url"].as_str()?;
+    if !url.starts_with("https://www.douyin.com/") {
+        return None;
+    }
+    let landed = landing(url);
+    page.attach(target)?;
+    page.call("DOM.enable", json!({}))?;
+    page.call("DOM.getDocument", json!({"depth":1}))?;
+    if landed {
+        return page.recommend();
+    }
+    if !page.find("//video")?.is_empty() {
+        return Some(Seen::Video);
+    }
+    // 正在登录的不能刷新，会把刚填的冲掉
+    let stuck = slow
+        && page
+            .find("//input[contains(@placeholder,'手机号')]")?
+            .is_empty();
+    if stuck || !page.find("//*[text()='服务器出现问题']")?.is_empty() {
+        page.call("Page.reload", json!({}))?;
+        return Some(Seen::Fixed);
     }
     Some(Seen::Loading)
 }

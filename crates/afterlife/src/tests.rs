@@ -196,7 +196,7 @@ fn custom_is_one_web_argument() {
     let line = String::from_utf16(&args(&s).unwrap()).unwrap();
     assert!(line.contains(r#""--app=https://a.invalid/?k=1&v=%20--flag""#));
     assert!(line.contains(r#""--user-data-dir=C:\用户 甲\browser""#));
-    assert!(!line.contains("--user-agent") && !line.contains("--remote-debugging"));
+    assert!(!line.contains("--user-agent"));
 }
 
 #[test]
