@@ -1,3 +1,6 @@
+use library::{check, edit_icon, export, folder, icon_info, make, StyleError};
+use model::{IconAct, IconCut, IconSlot, NewFile, NewStyle, Shelf, SoundKind};
+
 use image::{codecs::gif::GifEncoder, Delay, Frame, Rgba, RgbaImage};
 use library::{copy_legacy, import, style_for, Library, Want::*};
 use model::{Cue as Event, PerWeapon};
@@ -344,7 +347,12 @@ fn folder_and_single_imports() {
         ],
     );
     assert_eq!(r.done.len(), 9, "{r:?}");
-    assert_eq!(r.skipped.len(), 3);
+    assert_eq!(r.skipped.len(), 1);
+    assert_eq!(r.loose.len(), 2);
+    assert!(r
+        .loose
+        .iter()
+        .any(|p| Path::new(p) == src.path("包/未知/1.mp3")));
     for p in [
         "audio/kill_voices/经典/2-headshot.ogg",
         "audio/kill_voices/经典/1.mp3",
@@ -580,7 +588,8 @@ fn contextual_drop_and_ambiguous_names() {
         ],
     );
     assert_eq!(r.done.len(), 2, "{r:?}");
-    assert_eq!(r.skipped.len(), 3);
+    assert_eq!(r.loose.len(), 3);
+    assert!(r.skipped.is_empty());
     assert!(dst
         .path("audio/weapon_kill_sounds/weapon_usp_silencer/经典/1.wav")
         .is_file());
@@ -817,4 +826,490 @@ fn manage_all_locations() {
         assert!(user.path(&format!("kill_icons/new/{i}/1.png")).exists())
     }
     assert!(user.scan().icon_dir("new").is_some());
+}
+
+fn wave(t: &Tree, path: &str, byte: u8) -> NewFile {
+    let p = t.file(path);
+    let mut data=b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0data\x04\0\0\0".to_vec();
+    data.extend([byte; 4]);
+    fs::write(&p, data).unwrap();
+    NewFile {
+        path: p.display().to_string(),
+        level: Some(1),
+        headshot: false,
+        cue: None,
+    }
+}
+
+fn roots(t: &Tree) -> &[PathBuf] {
+    std::slice::from_ref(&t.0)
+}
+
+#[test]
+fn made_sounds_roundtrip() {
+    use SoundKind::*;
+    let src = Tree::new();
+    let a = wave(&src, "a.wav", 1);
+    let b = wave(&src, "b.wav", 2);
+    for (kind, w) in [
+        (Kill, None),
+        (Voice, None),
+        (Kill, Some("ak47")),
+        (Voice, Some("usp")),
+        (Gun, Some("ak47")),
+        (Reload, Some("awp")),
+        (Switch, Some("ak47")),
+        (Grenade, Some("smokegrenade")),
+        (Cue, None),
+        (Death, None),
+        (Flash, None),
+    ] {
+        let lib = Tree::new();
+        let dst = Tree::new();
+        let files = match kind {
+            Kill | Voice => vec![
+                a.clone(),
+                NewFile {
+                    headshot: true,
+                    ..b.clone()
+                },
+            ],
+            Cue => [
+                Event::BombPlanted,
+                Event::BombDefused,
+                Event::BombExploded,
+                Event::RoundWin,
+                Event::RoundStart,
+                Event::LowHealth,
+            ]
+            .into_iter()
+            .map(|cue| NewFile {
+                cue: Some(cue),
+                ..a.clone()
+            })
+            .collect(),
+            Death | Flash | Gun => vec![a.clone(), b.clone()],
+            _ => vec![a.clone()],
+        };
+        let style = NewStyle {
+            name: "经典".into(),
+            kind,
+            weapon: w.map(String::from),
+            files,
+        };
+        let installed = make(&lib.0, roots(&lib), &style).unwrap();
+        assert_eq!(installed.weapons, w.into_iter().collect::<Vec<_>>());
+        assert!(matches!(
+            make(&lib.0, roots(&lib), &style),
+            Err(StyleError::Exists)
+        ));
+        let shelf = Shelf::Sound { kind };
+        assert!(folder(roots(&lib), shelf, "经典").unwrap().is_dir());
+        let path = src.path("death.zip");
+        export(roots(&lib), shelf, "经典", &path).unwrap();
+        let report = import(&dst.0, &[path]);
+        assert_eq!(report.styles, [installed], "{kind:?} {report:?}");
+        assert!(report.skipped.is_empty());
+        assert_eq!(lib.scan().summary(), dst.scan().summary());
+        let summary = dst.scan().summary();
+        assert_eq!(summary.sounds.len(), 1);
+        let pack = &summary.sounds[0];
+        if kind == Cue {
+            assert_eq!(pack.cues.len(), 6)
+        }
+        if matches!(kind, Kill | Voice) {
+            assert!(pack.headshot);
+            assert_eq!(pack.levels, [1])
+        }
+        if matches!(kind, Death | Flash) {
+            let want = if kind == Death {
+                library::Want::Death { style: "经典" }
+            } else {
+                library::Want::Flash { style: "经典" }
+            };
+            let scan = dst.scan();
+            for (i, file) in [&a, &b].into_iter().enumerate() {
+                assert_eq!(
+                    fs::read(scan.resolve(&want, i as u32).unwrap()).unwrap(),
+                    fs::read(&file.path).unwrap()
+                );
+            }
+        }
+        assert_eq!(check(roots(&dst)), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn make_rejects_bad_input() {
+    let src = Tree::new();
+    let dst = Tree::new();
+    let mut style = NewStyle {
+        name: "../x".into(),
+        kind: SoundKind::Gun,
+        weapon: None,
+        files: vec![],
+    };
+    let run = |s: &NewStyle| make(&dst.0, roots(&dst), s);
+    assert!(matches!(run(&style), Err(StyleError::BadName)));
+    style.name = "a".into();
+    assert!(matches!(run(&style), Err(StyleError::Empty)));
+    style.files.push(wave(&src, "a.wav", 1));
+    assert!(matches!(run(&style), Err(StyleError::BadWeapon)));
+    style.weapon = Some("ak47".into());
+    style.files.push(NewFile {
+        path: src.file("bad.wav").display().to_string(),
+        ..style.files[0].clone()
+    });
+    assert!(matches!(run(&style), Err(StyleError::BadAudio(_))));
+    assert!(dst.scan().summary().sounds.is_empty());
+    assert!(!dst.path("audio/gun_sounds/ak47/a").exists());
+    style.files[1].path = src.file("fake.txt").display().to_string();
+    assert!(matches!(run(&style), Err(StyleError::BadAudio(_))));
+}
+
+#[test]
+fn merged_roots_and_filtered_zip() {
+    let a = Tree::new();
+    let b = Tree::new();
+    let dst = Tree::new();
+    for (t, w) in [(&a, "ak47"), (&b, "awp")] {
+        wave(t, &format!("audio/gun_sounds/{w}/a/a.wav"), 1);
+        t.file(&format!("audio/gun_sounds/{w}/a/.tmp.wav"));
+        t.file(&format!("audio/gun_sounds/{w}/a/$Recycle.Bin/foo.wav"));
+    }
+    let z = a.path("a.zip");
+    export(
+        &[a.0.clone(), b.0.clone()],
+        Shelf::Sound {
+            kind: SoundKind::Gun,
+        },
+        "a",
+        &z,
+    )
+    .unwrap();
+    let zip = zip::ZipArchive::new(fs::File::open(&z).unwrap()).unwrap();
+    assert_eq!(zip.len(), 2);
+    assert!(zip
+        .file_names()
+        .all(|s| s.is_ok_and(|s| s.starts_with("audio/gun_sounds/") && !s.contains(".."))));
+    let report = import(&dst.0, &[z]);
+    assert_eq!(report.styles.len(), 1);
+    assert_eq!(report.styles[0].weapons, ["ak47", "awp"]);
+}
+
+#[test]
+fn loose_and_natural_overflow() {
+    let src = Tree::new();
+    let dst = Tree::new();
+    for i in [10, 6, 7, 8, 9, 12, 11] {
+        wave(&src, &format!("kill_sounds/x/take{i}.wav"), i);
+    }
+    let z = src.path("unknown.zip");
+    zip(&z, &[("u.wav", 0, 1)]);
+    let report = import(
+        &dst.0,
+        &[src.path("kill_sounds"), z, src.file("unknown.wav")],
+    );
+    assert_eq!(
+        report.loose,
+        [src.path("unknown.wav").display().to_string()]
+    );
+    assert_eq!(report.skipped.len(), 3, "{report:?}");
+    for i in 1..=5 {
+        assert_eq!(
+            fs::read(dst.path(&format!("audio/kill_sounds/x/{i}.wav")))
+                .unwrap()
+                .last(),
+            Some(&(i + 5))
+        );
+    }
+}
+
+#[test]
+fn health_and_bomb_gaps() {
+    let t = Tree::new();
+    for (s, f) in [
+        ("a", "bomb_defused"),
+        ("b", "boom"),
+        ("c", "x"),
+        ("d", "x"),
+        ("d", "y"),
+    ] {
+        wave(&t, &format!("audio/c4_sounds/{s}/{f}.wav"), 1);
+    }
+    let summary = t.scan().summary();
+    for (s, cues) in [
+        ("a", vec![Event::BombDefused]),
+        ("b", vec![Event::BombExploded]),
+        ("c", vec![Event::BombPlanted]),
+        ("d", vec![]),
+    ] {
+        assert_eq!(
+            summary.sounds.iter().find(|p| p.name == s).unwrap().cues,
+            cues
+        )
+    }
+    assert!(check(roots(&t)).is_empty());
+    fs::create_dir_all(t.path("audio/kill_sounds/empty")).unwrap();
+    t.file("audio/gun_sounds/unknown/s/bad.mp3");
+    t.file("kill_icons/icon/1.json");
+    t.png("kill_icons/icon/2.png", 1, 1, 0);
+    fs::write(
+        t.file("kill_icons/icon/2.json"),
+        r#"{"frame_width":2,"frame_height":1,"frames":1}"#,
+    )
+    .unwrap();
+    fs::File::create(t.file("flash_audio/big/foo.wav"))
+        .unwrap()
+        .set_len(100 * 1024 * 1024 + 1)
+        .unwrap();
+    let report = check(roots(&t)).join("\n");
+    for expected in ["empty", "unknown", "bad.mp3", "1.json", "2.json", "foo.wav"] {
+        assert!(report.contains(expected), "{report}")
+    }
+}
+
+#[test]
+fn animated_import() {
+    let src = Tree::new();
+    let dst = Tree::new();
+    // 自制两帧 1×1 APNG，每帧 100 毫秒。
+    let apng = [
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6,
+        0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 8, 97, 99, 84, 76, 0, 0, 0, 2, 0, 0, 0, 0, 243, 141,
+        147, 112, 0, 0, 0, 26, 102, 99, 84, 76, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 1, 0, 10, 0, 0, 90, 127, 48, 208, 0, 0, 0, 16, 73, 68, 65, 84, 120, 1, 1, 5, 0,
+        250, 255, 0, 0, 0, 0, 255, 1, 4, 1, 0, 121, 126, 94, 49, 0, 0, 0, 26, 102, 99, 84, 76, 0,
+        0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 10, 0, 0, 193, 12, 218,
+        4, 0, 0, 0, 20, 102, 100, 65, 84, 0, 0, 0, 2, 120, 1, 1, 5, 0, 250, 255, 0, 255, 0, 0, 255,
+        5, 0, 1, 255, 152, 78, 6, 81, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    fs::write(src.file("kill_icons/anim/1.png"), apng).unwrap();
+    fs::write(src.file("kill_icons/anim/2.apng"), apng).unwrap();
+    let mut webp = b"RIFF\0\0\0\0WEBP".to_vec();
+    let mut chunk = |name: &[u8], bytes: &[u8]| {
+        webp.extend(name);
+        webp.extend((bytes.len() as u32).to_le_bytes());
+        webp.extend(bytes);
+        if bytes.len() % 2 == 1 {
+            webp.push(0)
+        }
+    };
+    chunk(b"VP8X", &[2, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    chunk(b"ANIM", &[0; 6]);
+    for c in [0, 255] {
+        let frame = fs::read(src.png("frame.webp", 1, 1, c)).unwrap();
+        let mut body = vec![0; 16];
+        body[12] = 100;
+        body.extend(&frame[12..]);
+        chunk(b"ANMF", &body);
+    }
+    let len = webp.len() as u32 - 8;
+    webp[4..8].copy_from_slice(&len.to_le_bytes());
+    fs::write(src.file("kill_icons/anim/3.webp"), webp).unwrap();
+    let report = import(&dst.0, &[src.path("kill_icons")]);
+    let info = icon_info(roots(&dst), "anim");
+    assert_eq!(info.len(), 3, "{report:?}");
+    assert!(
+        info.iter().all(|v| v.frames == 2 && v.ms == 200),
+        "{info:?}"
+    );
+}
+fn slot() -> IconSlot {
+    IconSlot {
+        level: 2,
+        headshot: true,
+    }
+}
+
+#[test]
+fn edit_grid_timing_and_roundtrip() {
+    let src = Tree::new();
+    let dst = Tree::new();
+    let out = Tree::new();
+    let p = src.path("grid.png");
+    let mut pixels = RgbaImage::from_pixel(10, 5, Rgba([0, 0, 0, 255]));
+    pixels[(1, 1)] = Rgba([255, 0, 0, 255]);
+    pixels[(8, 3)] = Rgba([255, 0, 0, 255]);
+    pixels[(2, 2)] = Rgba([16, 0, 0, 255]);
+    pixels.save(&p).unwrap();
+    let edit = |act| edit_icon(&dst.0, roots(&dst), "x", slot(), &act);
+    let put = |grid| IconAct::Put {
+        path: p.display().to_string(),
+        cut: IconCut {
+            grid,
+            trim: true,
+            key: Some(10),
+        },
+    };
+    edit(put(Some([2, 1]))).unwrap();
+    let png = dst.path("kill_icons/x/2hs.png");
+    let data = fs::read(&png).unwrap();
+    let sheet = image::open(&png).unwrap().into_rgba8();
+    assert_eq!(sheet.dimensions(), (6, 3));
+    assert_eq!(sheet[(0, 0)][3], 255);
+    assert_eq!(sheet[(5, 2)][3], 255);
+    assert_eq!(sheet[(1, 1)][3], 127);
+    assert_eq!(sheet[(3, 0)][3], 0);
+    for (ms, expected) in [(1, 100), (12000, 10000), (937, 937)] {
+        edit(IconAct::Time { ms }).unwrap();
+        assert_eq!(
+            icon_info(roots(&dst), "x"),
+            [model::IconInfo {
+                slot: slot(),
+                frames: 2,
+                ms: expected
+            }]
+        );
+        assert_eq!(fs::read(&png).unwrap(), data);
+    }
+    assert!(edit(put(Some([0, 1]))).is_err());
+    assert_eq!(fs::read(&png).unwrap(), data);
+    // 元数据已移走，旧图被占用时必须把元数据原样移回。
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let json = png.with_extension("json");
+        let old = fs::read(&json).unwrap();
+        let _lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&png)
+            .unwrap();
+        assert!(edit(put(None)).is_err());
+        assert_eq!(fs::read(json).unwrap(), old);
+        assert_eq!(fs::read(&png).unwrap(), data);
+    }
+    let zip = src.path("icons.zip");
+    export(roots(&dst), Shelf::Icon, "x", &zip).unwrap();
+    let r = import(&out.0, &[zip]);
+    assert_eq!(r.styles[0].shelf, Shelf::Icon);
+    assert_eq!(icon_info(roots(&out), "x"), icon_info(roots(&dst), "x"));
+    assert_eq!(fs::read(out.path("kill_icons/x/2hs.png")).unwrap(), data);
+    edit(put(None)).unwrap();
+    edit(IconAct::Time { ms: 2345 }).unwrap();
+    let info = &icon_info(roots(&dst), "x")[0];
+    assert_eq!((info.frames, info.ms), (1, 2345));
+    assert!(check(roots(&dst)).is_empty());
+}
+
+#[test]
+fn still_formats_and_flash_roundtrip() {
+    let src = Tree::new();
+    let dst = Tree::new();
+    let out = Tree::new();
+    for ext in ["tga", "tif", "tiff", "bmp", "webp"] {
+        let path = src.png(&format!("1.{ext}"), 4, 4, 123);
+        edit_icon(
+            &dst.0,
+            roots(&dst),
+            ext,
+            slot(),
+            &IconAct::Put {
+                path: path.display().to_string(),
+                cut: IconCut::default(),
+            },
+        )
+        .unwrap();
+        assert_eq!(icon_info(roots(&dst), ext)[0].frames, 1);
+    }
+    for ext in ["webp", "bmp"] {
+        dst.png(&format!("flash_images/f/a.{ext}"), 2, 2, 1);
+    }
+    let z = src.path("flash.zip");
+    export(roots(&dst), Shelf::FlashImage, "f", &z).unwrap();
+    let r = import(&out.0, &[z]);
+    assert_eq!(r.styles[0].shelf, Shelf::FlashImage);
+    assert_eq!(out.scan().flash_images("f").len(), 2);
+}
+
+#[test]
+fn merged_events_and_renamed_icon() {
+    let a = Tree::new();
+    let b = Tree::new();
+    let dst = Tree::new();
+    let both = [a.0.clone(), b.0.clone()];
+    for (t, key) in [
+        (&a, "c4_sounds/x/solo"),
+        (&b, "c4_sounds/x/defuse"),
+        (&a, "round_sounds/mvp/x/mvp"),
+        (&b, "round_sounds/lose/x/lose"),
+    ] {
+        wave(t, &format!("audio/{key}.wav"), 1);
+    }
+    let zip = a.path("c4.zip");
+    export(
+        &both,
+        Shelf::Sound {
+            kind: SoundKind::Cue,
+        },
+        "x",
+        &zip,
+    )
+    .unwrap();
+    let r = import(&dst.0, std::slice::from_ref(&zip));
+    assert_eq!(r.styles.len(), 1);
+    let before = Library::scan(&both).summary();
+    assert_eq!(before.sounds[0].cues.len(), 4);
+    assert_eq!(before, dst.scan().summary());
+    a.png("kill_icons/renamed/1.png", 1, 1, 2);
+    fs::write(
+        a.file("kill_icons/renamed/1.json"),
+        r#"{"frame_width":1,"frame_height":1,"frames":1}"#,
+    )
+    .unwrap();
+    fs::write(
+        a.file("kill_icons/renamed/style.json"),
+        r#"{"name":"old","pack_version":1}"#,
+    )
+    .unwrap();
+    export(&both, Shelf::Icon, "renamed", &zip).unwrap();
+    let r = import(&dst.0, &[zip]);
+    assert_eq!(r.styles[0].name, "renamed");
+    assert!(dst.scan().icon_dir("renamed").is_some());
+}
+
+#[test]
+fn check_many_styles() {
+    let t = Tree::new();
+    for i in 0..250 {
+        wave(&t, &format!("audio/kill_sounds/s{i}/1.wav"), 1);
+    }
+    let start = std::time::Instant::now();
+    assert!(check(roots(&t)).is_empty());
+    eprintln!("check 250: {:?}", start.elapsed());
+}
+
+#[test]
+fn flat_death_roundtrip_and_archive_failure() {
+    let a = Tree::new();
+    let dst = Tree::new();
+    let shelf = Shelf::Sound {
+        kind: SoundKind::Death,
+    };
+    let style = NewStyle {
+        name: "d".into(),
+        kind: SoundKind::Death,
+        weapon: None,
+        files: vec![wave(&a, "input.wav", 9)],
+    };
+    make(&a.0, roots(&a), &style).unwrap();
+    assert_eq!(folder(roots(&a), shelf, "d"), Some(a.path("audio/death")));
+    let z = a.path("a.zip");
+    export(roots(&a), shelf, "d", &z).unwrap();
+    let r = import(&dst.0, std::slice::from_ref(&z));
+    assert_eq!(r.styles[0].name, "d");
+    assert_eq!(
+        fs::read(dst.path("audio/death/d.wav")).unwrap(),
+        fs::read(a.path("input.wav")).unwrap()
+    );
+    let old = fs::read(&z).unwrap();
+    fs::File::create(a.path("audio/death/d.wav"))
+        .unwrap()
+        .set_len(101 * 1024 * 1024)
+        .unwrap();
+    assert!(matches!(
+        export(roots(&a), shelf, "d", &z),
+        Err(StyleError::TooLarge)
+    ));
+    assert_eq!(fs::read(&z).unwrap(), old);
 }

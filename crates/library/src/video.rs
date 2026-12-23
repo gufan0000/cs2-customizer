@@ -29,7 +29,10 @@ fn session<T: Send>(work: impl FnOnce() -> io::Result<T> + Send) -> io::Result<T
     })
 }
 pub(super) fn convert(p: &Path) -> io::Result<Output> {
-    session(|| unsafe { decode_video(p) }).map_err(|_| {
+    with_key(p, true)
+}
+pub(super) fn with_key(p: &Path, auto: bool) -> io::Result<Output> {
+    session(|| unsafe { decode_video(p, auto) }).map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             "视频损坏、尺寸过大或系统无法解码",
@@ -82,7 +85,7 @@ unsafe fn pixels(
     Ok(img)
 }
 
-unsafe fn decode_video(p: &Path) -> io::Result<Output> {
+unsafe fn decode_video(p: &Path, auto: bool) -> io::Result<Output> {
     let mut attrs = None;
     MFCreateAttributes(&mut attrs, 1)?;
     let attrs = attrs.ok_or_else(invalid)?;
@@ -174,7 +177,7 @@ unsafe fn decode_video(p: &Path) -> io::Result<Output> {
         if (tw, th) != (w, h) {
             frame = imageops::resize(&frame, tw, th, imageops::FilterType::Triangle)
         }
-        if n == 0 && !alpha {
+        if auto && n == 0 && !alpha {
             key = background(&frame)
         }
         if let Some(c) = key {
@@ -223,7 +226,12 @@ mod tests {
             t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
             Ok(t)
         };
-        let out = ty(&MFVideoFormat_H264)?;
+        let codec = if has(p, &["wmv"]) {
+            MFVideoFormat_WMV3
+        } else {
+            MFVideoFormat_H264
+        };
+        let out = ty(&codec)?;
         out.SetUINT32(&MF_MT_AVG_BITRATE, 400000)?;
         let index = writer.AddStream(&out)?;
         writer.SetInputMediaType(index, &ty(&MFVideoFormat_RGB32)?, None)?;
@@ -260,6 +268,34 @@ mod tests {
             eprintln!("skip sink writer: {e:?}");
             fs::remove_dir_all(dir).unwrap();
             return;
+        }
+        for ext in ["m4v", "wmv"] {
+            let clip = dir.join(format!("test.{ext}"));
+            if ext == "m4v" {
+                fs::copy(&p, &clip).unwrap();
+            } else if let Err(e) = session(|| unsafe { make(&clip) }) {
+                eprintln!("skip {ext} encoder: {e:?}");
+                continue;
+            }
+            assert!(has(&clip, VIDEO));
+            let act = model::IconAct::Put {
+                path: clip.display().to_string(),
+                cut: model::IconCut::default(),
+            };
+            let slot = model::IconSlot {
+                level: 1,
+                headshot: false,
+            };
+            if let Err(e) = edit_icon(&dir, std::slice::from_ref(&dir), ext, slot, &act) {
+                if convert(&clip).is_err() {
+                    eprintln!("skip {ext} decoder: {e:?}");
+                    continue;
+                }
+                panic!("{ext}: {e:?}");
+            }
+            let info = icon_info(std::slice::from_ref(&dir), ext);
+            assert!(info[0].frames > 1);
+            eprintln!("{ext}: {info:?}");
         }
         let report = import(&dir, &[p]);
         let path = dir.join("kill_icons/clip/5");

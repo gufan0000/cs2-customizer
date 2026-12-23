@@ -1,5 +1,5 @@
 use super::*;
-use model::Shelf;
+use model::{IconAct, IconInfo, IconSlot, Shelf};
 use windows::{
     core::HSTRING,
     Win32::{Storage::FileSystem::MoveFileW, System::Com::*, UI::Shell::*},
@@ -11,6 +11,12 @@ pub enum StyleError {
     Missing,
     Exists,
     BadName,
+    Empty,
+    BadWeapon,
+    BadSlot,
+    BadAudio(PathBuf),
+    BadIcon,
+    TooLarge,
     Io(io::Error),
 }
 use StyleError::*;
@@ -34,7 +40,12 @@ fn present(p: &Path) -> io::Result<bool> {
 }
 
 // 返回源路径和目标路径。旧版平铺图标改名后必须进入有风格名的目录。
-fn parts(root: &Path, shelf: Shelf, from: &str, to: &str) -> io::Result<Vec<(PathBuf, PathBuf)>> {
+pub(super) fn parts(
+    root: &Path,
+    shelf: Shelf,
+    from: &str,
+    to: &str,
+) -> io::Result<Vec<(PathBuf, PathBuf)>> {
     let mut out = vec![];
     if !present(root)? {
         return Ok(out);
@@ -110,9 +121,7 @@ fn parts(root: &Path, shelf: Shelf, from: &str, to: &str) -> io::Result<Vec<(Pat
             let e = e?;
             let p = e.path();
             let dest = if e.file_type()?.is_dir() {
-                if shelf == (Shelf::Sound { kind: Death })
-                    || name(&p).to_lowercase() != from.to_lowercase()
-                {
+                if name(&p).to_lowercase() != from.to_lowercase() {
                     continue;
                 }
                 dir.join(to)
@@ -146,7 +155,7 @@ fn parts(root: &Path, shelf: Shelf, from: &str, to: &str) -> io::Result<Vec<(Pat
     Ok(out)
 }
 
-fn move_one(src: &Path, dst: &Path) -> io::Result<()> {
+pub(super) fn move_one(src: &Path, dst: &Path) -> io::Result<()> {
     // std::fs::rename 在 Windows 上会覆盖检查后才出现的同名文件。
     // 刚换上的那一套正被读进内存，或者杀毒软件正在扫，文件夹会有一小会儿动不了
     let mut left = 15;
@@ -319,4 +328,206 @@ fn recycle_failure_restores_all() {
         assert!(root.join(p).join("1.wav").is_file())
     }
     fs::remove_dir_all(root).unwrap()
+}
+
+pub fn folder(roots: &[PathBuf], shelf: Shelf, style: &str) -> Option<PathBuf> {
+    if !valid(style) || !install::safe(style) {
+        return None;
+    }
+    roots.iter().find_map(|root| {
+        let (p, _) = parts(root, shelf, style, style).ok()?.into_iter().next()?;
+        if p.is_file() || shelf == Shelf::Icon && p.parent() == Some(root) {
+            Some(p.parent()?.into())
+        } else {
+            Some(p)
+        }
+    })
+}
+
+fn key(slot: IconSlot) -> String {
+    format!("{}{}", slot.level, if slot.headshot { "hs" } else { "" })
+}
+
+pub fn icon_info(roots: &[PathBuf], style: &str) -> Vec<IconInfo> {
+    let mut result = vec![];
+    let Some(dir) = folder(roots, Shelf::Icon, style) else {
+        return result;
+    };
+    for level in 1..=5 {
+        for headshot in [false, true] {
+            let slot = IconSlot { level, headshot };
+            let path = dir.join(key(slot)).with_extension("json");
+            if let Ok((frames, ms)) = atlas::info(&path) {
+                result.push(IconInfo { slot, frames, ms })
+            }
+        }
+    }
+    result
+}
+
+pub fn edit_icon(
+    root: &Path,
+    roots: &[PathBuf],
+    style: &str,
+    slot: IconSlot,
+    act: &IconAct,
+) -> Result<(), StyleError> {
+    edit(root, roots, style, slot, act, recycle)
+}
+
+fn edit(
+    root: &Path,
+    roots: &[PathBuf],
+    style: &str,
+    slot: IconSlot,
+    act: &IconAct,
+    trash: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<(), StyleError> {
+    if !valid(style) || !install::safe(style) || style.trim() != style {
+        return Err(BadName);
+    }
+    if !(1..=5).contains(&slot.level) {
+        return Err(BadSlot);
+    }
+    let dir = root.join("kill_icons").join(style);
+    let exists = present(root)? && present(&root.join("kill_icons"))? && present(&dir)?;
+    if !exists {
+        if folder(roots, Shelf::Icon, style).is_some() {
+            return Err(BuiltIn);
+        }
+        if !matches!(act, IconAct::Put { .. }) {
+            return Err(Missing);
+        }
+    }
+    let k = key(slot);
+    let tmp = install::Temp::new(root)?;
+    let new = tmp.0.join("new");
+    fs::create_dir(&new)?;
+    let old = tmp.0.join("old");
+    let mut targets = vec![];
+    for suffix in [".json", ".png", ".gif", ""] {
+        let p = dir.join(format!("{k}{suffix}"));
+        if present(&p)? {
+            if p.is_dir() != suffix.is_empty() {
+                return Err(BadIcon);
+            }
+            targets.push(p);
+        }
+    }
+    match act {
+        IconAct::Put { path, cut } => {
+            let path = Path::new(path);
+            let m = fs::symlink_metadata(path)?;
+            if m.len() > health::MAX_FILE {
+                return Err(TooLarge);
+            }
+            if !m.is_file() || link(&m) {
+                return Err(BadIcon);
+            }
+            atlas::put(path, cut, &new.join(&k)).map_err(|_| BadIcon)?;
+            install::ensure(root, Path::new("kill_icons"))?;
+            if !exists {
+                return move_one(&new, &dir).map_err(Into::into);
+            }
+        }
+        IconAct::Time { ms } => {
+            let json = dir.join(&k).with_extension("json");
+            if !targets.contains(&json) {
+                return Err(Missing);
+            }
+            let out = new.join(name(&json));
+            atlas::time(&json, &out, *ms).map_err(|_| BadIcon)?;
+            return fs::rename(out, json).map_err(Into::into);
+        }
+        IconAct::Remove => {
+            if targets.is_empty() {
+                return Err(Missing);
+            }
+            let mut last = true;
+            for entry in fs::read_dir(&dir)? {
+                let p = entry?.path();
+                if !targets.contains(&p) && !matches!(name(&p), "preview.png" | "style.json") {
+                    last = false;
+                    break;
+                }
+            }
+            if last {
+                targets = vec![dir.clone()]
+            }
+        }
+    }
+    fs::create_dir(&old)?;
+    let mut moves = vec![];
+    let result = (|| -> io::Result<()> {
+        for src in targets {
+            let dst = old.join(name(&src));
+            move_one(&src, &dst)?;
+            moves.push((src, dst));
+        }
+        if matches!(act, IconAct::Remove) {
+            return trash(&old);
+        }
+        for suffix in ["png", "json"] {
+            let src = new.join(&k).with_extension(suffix);
+            let dst = dir.join(name(&src));
+            move_one(&src, &dst)?;
+            moves.push((src, dst));
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        let mut failed = None;
+        for (src, dst) in moves.into_iter().rev() {
+            if let Err(err) = move_one(&dst, &src) {
+                failed = Some(err)
+            }
+        }
+        if let Some(err) = failed {
+            // 回退受阻时保留备份，不能由临时目录析构清掉。
+            std::mem::forget(tmp);
+            return Err(err.into());
+        }
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+#[test]
+fn trash_one_slot() {
+    let path = std::env::temp_dir().join(format!("library-slots-{}", std::process::id()));
+    let root = install::Temp::new(&path).unwrap();
+    let dir = root.0.join("kill_icons/x");
+    fs::create_dir_all(&dir).unwrap();
+    for f in ["1.png", "1.json", "2.png", "2.json", "style.json"] {
+        fs::write(dir.join(f), f).unwrap()
+    }
+    let remove = |level, fail| {
+        edit(
+            &root.0,
+            &[],
+            "x",
+            IconSlot {
+                level,
+                headshot: false,
+            },
+            &IconAct::Remove,
+            |stage| {
+                if fail {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                fs::remove_dir_all(stage)
+            },
+        )
+    };
+    assert!(remove(1, true).is_err());
+    assert_eq!(fs::read(dir.join("1.png")).unwrap(), b"1.png");
+    assert!(dir.join("1.json").exists());
+    remove(1, false).unwrap();
+    assert!(!dir.join("1.png").exists() && dir.join("2.png").exists());
+    assert!(remove(2, true).is_err());
+    assert!(dir.join("2.png").exists());
+    remove(2, false).unwrap();
+    assert!(!dir.exists());
+    drop(root);
+    fs::remove_dir(path).unwrap()
 }

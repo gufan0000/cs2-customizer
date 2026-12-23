@@ -31,6 +31,9 @@ fn limits() -> Limits {
 }
 fn reader(p: &Path) -> io::Result<ImageReader<BufReader<fs::File>>> {
     let mut r = ImageReader::open(p)?;
+    if has(p, &["apng"]) {
+        r.set_format(image::ImageFormat::Png)
+    }
     r.limits(limits());
     Ok(r)
 }
@@ -155,10 +158,34 @@ fn sequence(paths: &mut [&Path]) -> io::Result<Output> {
     })
 }
 
-fn gif(p: &Path) -> io::Result<Output> {
-    let mut decoder = GifDecoder::new(BufReader::new(fs::File::open(p)?)).map_err(decode_error)?;
-    decoder.set_limits(limits()).map_err(decode_error)?;
-    let (w, h) = decoder.dimensions();
+fn picture(p: &Path) -> io::Result<Output> {
+    let open = || fs::File::open(p).map(BufReader::new);
+    if has(p, &["gif"]) {
+        let mut d = GifDecoder::new(open()?).map_err(decode_error)?;
+        d.set_limits(limits()).map_err(decode_error)?;
+        return animation(d.dimensions(), d.into_frames());
+    }
+    if has(p, &["webp"]) {
+        let mut d = image::codecs::webp::WebPDecoder::new(open()?).map_err(decode_error)?;
+        d.set_limits(limits()).map_err(decode_error)?;
+        if d.has_animation() {
+            return animation(d.dimensions(), d.into_frames());
+        }
+    }
+    if has(p, &["png", "apng"]) {
+        let d =
+            image::codecs::png::PngDecoder::with_limits(open()?, limits()).map_err(decode_error)?;
+        if d.is_apng().map_err(decode_error)? {
+            return animation(
+                d.dimensions(),
+                d.apng().map_err(decode_error)?.into_frames(),
+            );
+        }
+    }
+    sequence(&mut [p])
+}
+
+fn animation((w, h): (u32, u32), decoder: image::Frames<'_>) -> io::Result<Output> {
     if w == 0 || h == 0 || 4 * u64::from(w) * u64::from(h) > MAX_BYTES {
         return Err(invalid());
     }
@@ -168,7 +195,7 @@ fn gif(p: &Path) -> io::Result<Output> {
     // GIF 帧数未知，另外限制留在内存里的完整帧，防止小文件解出巨量像素。
     let cap =
         (MAX_BYTES / 2 / (4 * w as u64 * h as u64).max(1)).clamp(1, MAX_FRAMES as u64) as usize;
-    for f in decoder.into_frames() {
+    for f in decoder {
         let f = f.map_err(decode_error)?;
         if frames.len() == cap {
             trimmed = true;
@@ -242,11 +269,10 @@ fn native(p: &Path, json: &Path) -> io::Result<Output> {
             .map(|i| Ok(imageops::crop_imm(&src, i % cols * w, i / cols * h, w, h).to_image())),
         (w, h),
     )?;
-    let reduced = data.frames > meta.frames || w > meta.frame_width || h > meta.frame_height;
     Ok(Output {
         meta,
         pixels,
-        reduced,
+        reduced: true,
     })
 }
 
@@ -261,8 +287,7 @@ impl Sources<'_> {
         match (self.image, self.json, self.frames.is_empty()) {
             (Some(p), Some(j), true) if has(p, &["png"]) => native(p, j),
             (Some(p), None, true) if has(p, VIDEO) => video::convert(p),
-            (Some(p), None, true) if has(p, &["gif"]) => gif(p),
-            (Some(p), None, true) => sequence(&mut [p]),
+            (Some(p), None, true) => picture(p),
             (None, None, false) => sequence(&mut self.frames),
             _ => Err(invalid()),
         }
@@ -305,6 +330,24 @@ pub(super) fn convert(paths: &[(PathBuf, PathBuf)], out: &Path) -> io::Result<bo
         let result = source
             .render()
             .map_err(|e| io::Error::new(e.kind(), format!("{key}：{e}")))?;
+        if let (Some(p), Some(j), false) = (source.image, source.json, result.reduced) {
+            fs::copy(p, out.join(format!("{key}.png")))?;
+            // 本库导出的图集原样保留小数帧率；老包缺项仍补全。
+            let target = out.join(format!("{key}.json"));
+            let text = fs::read_to_string(j)?;
+            let m: Input = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
+            if m.cols.is_some()
+                && m.rows.is_some()
+                && m.fps.is_some_and(|f| (0.1..=6000.).contains(&f))
+                && m.hold_seconds
+                    .is_some_and(|secs| (0.0..=10.0).contains(&secs))
+            {
+                fs::write(target, text.trim_start_matches('\u{feff}'))?;
+            } else {
+                fs::write(target, serde_json::to_vec_pretty(&result.meta)?)?;
+            }
+            continue;
+        }
         result
             .pixels
             .save(out.join(format!("{key}.png")))
@@ -333,4 +376,170 @@ fn oversized_grid_stays_bounded() {
         assert_eq!(grid.frames, n.min(600));
         assert!(grid.cols * grid.rows >= grid.frames);
     }
+}
+
+fn grid(p: &Path, [cols, rows]: [u32; 2]) -> io::Result<Output> {
+    let count = cols
+        .checked_mul(rows)
+        .filter(|&n| n > 0 && n <= MAX_FRAMES)
+        .ok_or_else(invalid)?;
+    let src = decode(p)?;
+    if !src.width().is_multiple_of(cols) || !src.height().is_multiple_of(rows) {
+        return Err(invalid());
+    }
+    let (w, h) = (src.width() / cols, src.height() / rows);
+    let meta = Sheet::fit(w, h, count)?;
+    let pixels = meta.draw(
+        (0..count)
+            .map(|i| Ok(imageops::crop_imm(&src, i % cols * w, i / cols * h, w, h).to_image())),
+        (w, h),
+    )?;
+    Ok(Output {
+        meta,
+        pixels,
+        reduced: false,
+    })
+}
+
+impl Output {
+    fn cut(&mut self, cut: &model::IconCut) {
+        let m = &mut self.meta;
+        let (w, h) = (m.frame_width, m.frame_height);
+        if let Some(t) = cut.key {
+            let t = t.min(128) as u8;
+            let corners =
+                [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)].map(|xy| self.pixels[xy]);
+            let distance = |a: image::Rgba<u8>, b: image::Rgba<u8>| {
+                (0..3).map(|i| a[i].abs_diff(b[i])).max().unwrap()
+            };
+            let key = corners
+                .into_iter()
+                .max_by_key(|&c| {
+                    corners
+                        .iter()
+                        .filter(|&&other| distance(c, other) <= 8)
+                        .count()
+                })
+                .unwrap();
+            for p in self.pixels.pixels_mut() {
+                let fade = distance(*p, key).saturating_sub(t).min(12);
+                p[3] = (u16::from(p[3]) * u16::from(fade) / 12) as u8;
+            }
+        }
+        if !cut.trim {
+            return;
+        }
+        // 同一动画共用裁剪框，保留各帧的相对位移。
+        let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
+        for (x, y, p) in self.pixels.enumerate_pixels() {
+            if p[3] != 0 && y / h * m.cols + x / w < m.frames {
+                left = left.min(x % w);
+                top = top.min(y % h);
+                right = right.max(x % w + 1);
+                bottom = bottom.max(y % h + 1);
+            }
+        }
+        if right == 0 || (right - left, bottom - top) == (w, h) {
+            return;
+        }
+        m.frame_width = right - left;
+        m.frame_height = bottom - top;
+        let mut out = RgbaImage::new(m.cols * m.frame_width, m.rows * m.frame_height);
+        for i in 0..m.frames {
+            let (x, y) = (i % m.cols, i / m.cols);
+            let frame = imageops::crop_imm(
+                &self.pixels,
+                x * w + left,
+                y * h + top,
+                m.frame_width,
+                m.frame_height,
+            );
+            imageops::replace(
+                &mut out,
+                &*frame,
+                (x * m.frame_width).into(),
+                (y * m.frame_height).into(),
+            );
+        }
+        self.pixels = out;
+    }
+}
+
+pub(super) fn put(p: &Path, cut: &model::IconCut, out: &Path) -> io::Result<()> {
+    let mut result = if has(p, VIDEO) && cut.grid.is_none() {
+        video::with_key(p, false)?
+    } else if has(p, FRAME) || has(p, &["gif"]) {
+        if let Some(grid_size) = cut.grid {
+            grid(p, grid_size)?
+        } else {
+            picture(p)?
+        }
+    } else {
+        return Err(invalid());
+    };
+    result.cut(cut);
+    result
+        .pixels
+        .save(out.with_extension("png"))
+        .map_err(decode_error)?;
+    fs::write(
+        out.with_extension("json"),
+        serde_json::to_vec_pretty(&result.meta)?,
+    )
+}
+
+fn metadata(json: &Path) -> io::Result<(serde_json::Value, Input)> {
+    let png = json.with_extension("png");
+    for p in [json, png.as_path()] {
+        let m = fs::symlink_metadata(p)?;
+        if link(&m) || !m.is_file() || m.len() > health::MAX_FILE {
+            return Err(invalid());
+        }
+    }
+    if fs::metadata(json)?.len() > 1024 * 1024 {
+        return Err(invalid());
+    }
+    let text = fs::read_to_string(json)?;
+    let v: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
+    let m: Input = serde_json::from_value(v.clone())?;
+    let (w, h) = reader(&png)?.into_dimensions().map_err(decode_error)?;
+    if m.frame_width == 0
+        || m.frame_height == 0
+        || m.frames == 0
+        || m.fps.is_some_and(|n| n <= 0.0)
+        || m.hold_seconds.is_some_and(|s| s < 0.)
+    {
+        return Err(invalid());
+    }
+    let cols = m.cols.unwrap_or(w / m.frame_width);
+    let rows = m.rows.unwrap_or(h / m.frame_height);
+    if m.frame_width.checked_mul(cols) != Some(w)
+        || m.frame_height.checked_mul(rows) != Some(h)
+        || m.frames > cols.saturating_mul(rows)
+    {
+        return Err(invalid());
+    }
+    Ok((v, m))
+}
+
+pub(super) fn info(json: &Path) -> io::Result<(u32, u32)> {
+    let (_, m) = metadata(json)?;
+    let seconds = if m.frames == 1 {
+        m.hold_seconds.unwrap_or(1.5)
+    } else {
+        m.frames as f64 / m.fps.unwrap_or(30.) + m.hold_seconds.unwrap_or_default()
+    };
+    Ok((m.frames, (seconds * 1000.).round() as u32))
+}
+
+pub(super) fn time(json: &Path, out: &Path, ms: u32) -> io::Result<()> {
+    let (mut v, m) = metadata(json)?;
+    let seconds = f64::from(ms.clamp(100, 10000)) / 1000.;
+    if m.frames == 1 {
+        v["hold_seconds"] = seconds.into()
+    } else {
+        v["fps"] = (m.frames as f64 / seconds).into();
+        v["hold_seconds"] = 0.into();
+    }
+    fs::write(out, serde_json::to_vec_pretty(&v)?)
 }

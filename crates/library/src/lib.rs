@@ -1,9 +1,13 @@
 //! 索引只保存路径。重新扫描后由调用方整体替换。
 mod archive;
 mod atlas;
+mod health;
 mod install;
 mod manage;
+pub use health::check;
 pub use install::{copy_legacy, import};
+pub use install::{export, make};
+pub use manage::{edit_icon, folder, icon_info};
 pub use manage::{remove, rename, StyleError};
 use model::{
     Cue, PerWeapon,
@@ -85,9 +89,11 @@ fn id(w: &str) -> &str {
     }
 }
 const AUDIO: &[&str] = &["mp3", "wav", "ogg"];
-const VIDEO: &[&str] = &["mp4", "mov", "webm", "avi", "mkv"];
-const FRAME: &[&str] = &["png", "jpg", "jpeg", "bmp", "webp"];
-const FLASH_IMG: &[&str] = &["png", "jpg", "jpeg", "gif"];
+const VIDEO: &[&str] = &["mp4", "mov", "webm", "avi", "mkv", "m4v", "wmv"];
+const FRAME: &[&str] = &[
+    "png", "jpg", "jpeg", "bmp", "webp", "tga", "tif", "tiff", "apng",
+];
+const FLASH_IMG: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp"];
 const ROUNDS: &[(&str, Cue)] = &[
     ("start", Cue::RoundStart),
     ("action", Cue::RoundAction),
@@ -107,6 +113,14 @@ const BOMB: &[(Cue, &[&str])] = &[
     (Cue::BombDefused, &["defused", "defuse", "拆除", "拆包"]),
     (Cue::BombExploded, &["exploded", "explode", "boom", "爆炸"]),
 ];
+fn bomb_cue(p: &Path) -> Option<Cue> {
+    // bomb_defused 中的 bomb 不能把拆除声也算成安放声。
+    let s = stem(p).to_lowercase();
+    BOMB.iter()
+        .rev()
+        .find(|(_, tokens)| tokens.iter().any(|t| s.contains(t)))
+        .map(|v| v.0)
+}
 fn name(p: &Path) -> &str {
     p.file_name().and_then(|v| v.to_str()).unwrap_or("")
 }
@@ -323,6 +337,7 @@ impl Library {
                 out.styles(&audio.join("round_sounds").join(key), Cue, "", key)
             }
             out.styles(&root.join("flash_audio"), Flash, "", "");
+            out.styles(&audio.join("death"), Death, "", "");
             let mut deaths = files(&audio.join("death"), AUDIO);
             deaths.sort_by_key(|p| AUDIO.iter().position(|e| ext(p).eq_ignore_ascii_case(e)));
             for p in deaths {
@@ -400,15 +415,10 @@ impl Library {
             if k == Cue {
                 let before = b.cues.len();
                 if key == "c4_sounds" {
-                    for &(cue, tokens) in BOMB {
-                        let p = paths
-                            .iter()
-                            .find(|p| {
-                                let s = name(p).to_lowercase();
-                                tokens.iter().any(|t| s.contains(t))
-                            })
-                            .or_else(|| (cue == Cue::BombPlanted).then_some(&paths[0]));
-                        if let Some(p) = p {
+                    for p in &paths {
+                        let cue =
+                            bomb_cue(p).or_else(|| (paths.len() == 1).then_some(Cue::BombPlanted));
+                        if let Some(cue) = cue {
                             b.cues.entry(cue).or_insert_with(|| p.clone());
                         }
                     }
@@ -433,7 +443,7 @@ impl Library {
                 match k {
                     Kill | Voice => b.numbered(&paths, k == Kill || w.is_empty()),
                     Gun => b.simple = paths.into_iter().take(5).collect(),
-                    Flash => b.simple = paths,
+                    Flash | Death => b.simple = paths,
                     _ => b.simple.push(paths[0].clone()),
                 }
             }

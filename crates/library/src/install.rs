@@ -1,5 +1,5 @@
 use super::*;
-use model::{ImportReport, WeaponClass, WEAPONS};
+use model::{ImportReport, Installed, NewStyle, Shelf, WeaponClass, WEAPONS};
 use std::{
     collections::BTreeSet,
     io::Read,
@@ -36,7 +36,7 @@ fn check(dir: &Path) -> io::Result<()> {
     }
     Ok(())
 }
-fn ensure(root: &Path, rel: &Path) -> io::Result<PathBuf> {
+pub(super) fn ensure(root: &Path, rel: &Path) -> io::Result<PathBuf> {
     let mut p = root.to_owned();
     check(&p)?;
     for part in rel {
@@ -52,9 +52,9 @@ fn ensure(root: &Path, rel: &Path) -> io::Result<PathBuf> {
     }
     Ok(p)
 }
-struct Temp(PathBuf);
+pub(super) struct Temp(pub(super) PathBuf);
 impl Temp {
-    fn new(root: &Path) -> io::Result<Self> {
+    pub(super) fn new(root: &Path) -> io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         fs::create_dir_all(root)?;
         check(root)?;
@@ -467,6 +467,7 @@ fn plan(
     title: &str,
     paths: &[PathBuf],
     report: &mut ImportReport,
+    extracted: bool,
 ) -> io::Result<Plan> {
     let mut manifests = BTreeMap::new();
     let mut result = Plan::new();
@@ -487,7 +488,11 @@ fn plan(
         let mut style = *parts.last().unwrap();
         parts.push(stem(p));
         let meta = dir.ancestors().find_map(|d| manifests.get(d));
-        let layout = layout(&parts);
+        let layout = layout(if extracted && parts.len() > 2 {
+            &parts[1..]
+        } else {
+            &parts
+        });
         let cat = meta
             .and_then(|m| m.category.as_deref())
             .map(|s| category(&[s]))
@@ -538,12 +543,12 @@ fn plan(
                 let lvl = icon_level(style).unwrap();
                 style = parts[parts.len() - 3];
                 Path::new(&lvl).join(filename)
-            } else if let Some(lvl) = icon_level(stem(p))
-                .filter(|_| has(p, &["png", "json", "gif", "jpg", "jpeg", "webp"]))
+            } else if let Some(lvl) =
+                icon_level(stem(p)).filter(|_| has(p, FRAME) || has(p, &["gif", "json"]))
             {
                 PathBuf::from(format!("{lvl}.{}", ext(p).to_ascii_lowercase()))
             } else if paths.len() == 1
-                && has(p, &["png", "gif", "jpg", "jpeg", "webp"])
+                && (has(p, FRAME) || has(p, &["gif"]))
                 && (cat == Some("kill_icons") || base == dir && title == stem(p))
             {
                 PathBuf::from(format!("1.{}", ext(p)))
@@ -551,7 +556,10 @@ fn plan(
                 skip("图标用 1.png 和 1.json，闪光图放在 闪光图片/风格/ 下");
                 continue;
             };
-            style = meta.and_then(|m| m.name.as_deref()).unwrap_or(style);
+            // 改名后旧清单可能仍写着原名，导出的标准目录名优先。
+            if !(extracted && rel.starts_with("kill_icons") && rel.components().count() >= 2) {
+                style = meta.and_then(|m| m.name.as_deref()).unwrap_or(style);
+            }
             if !valid(style) || !safe(style) {
                 return Err(invalid());
             }
@@ -561,8 +569,21 @@ fn plan(
                 .push((p.clone(), dest));
             continue;
         }
+        let mut unplaced = |why: &str| -> io::Result<()> {
+            if extracted {
+                skip(why)
+            } else {
+                let path = if p.is_absolute() {
+                    p.clone()
+                } else {
+                    std::path::absolute(p)?
+                };
+                report.loose.push(path.to_string_lossy().into_owned())
+            }
+            Ok(())
+        };
         let Some(cat) = cat else {
-            skip("请在文件或文件夹名中写明类别，如 击杀音效、击杀语音 或 枪声-AK47");
+            unplaced("请在文件或文件夹名中写明类别，如 击杀音效、击杀语音 或 枪声-AK47")?;
             continue;
         };
         if matches!(cat, "kill_icons" | "flash_images")
@@ -576,11 +597,11 @@ fn plan(
             .and_then(|(_, part)| part)
             .and_then(|s| bucket(cat, &[s]));
         let Some(w) = explicit.or_else(|| bucket(cat, &parts)) else {
-            skip(if cat == "round_sounds" {
+            unplaced(if cat == "round_sounds" {
                 "请放入 round_sounds/win/风格/ 等事件目录"
             } else {
                 "请标明武器，如 枪声/AK-47/风格/，投掷物用 grenade_sounds/smoke/风格/"
-            });
+            })?;
             continue;
         };
         let mut parent = if cat == "flash_audio" {
@@ -591,11 +612,11 @@ fn plan(
         if !w.is_empty() {
             parent.push(w)
         }
-        if cat == "death" {
+        if cat == "death" && layout.is_none_or(|(_, part)| part.is_none()) {
             style = stem(p)
         } else if let Some(s) = meta.and_then(|m| m.name.as_deref()) {
             style = s
-        } else if style == cat || style == w {
+        } else if !extracted && (style == cat || style == w) {
             style = if title == cat || title == w {
                 stem(p)
             } else {
@@ -614,7 +635,7 @@ fn plan(
     Ok(result)
 }
 
-fn numbered(paths: &mut [(PathBuf, PathBuf)]) -> io::Result<()> {
+fn numbered(paths: &mut Vec<(PathBuf, PathBuf)>, skipped: &mut Vec<String>) -> io::Result<()> {
     let mut occupied = BTreeSet::new();
     let mut unknown = vec![];
     for (i, (_, dest)) in paths.iter_mut().enumerate() {
@@ -648,10 +669,16 @@ fn numbered(paths: &mut [(PathBuf, PathBuf)]) -> io::Result<()> {
             unknown.push(i)
         }
     }
+    unknown.sort_by(|&a, &b| natural(name(&paths[a].0), name(&paths[b].0)));
     for i in unknown {
-        let n = (1..=5).find(|n| occupied.insert(*n)).ok_or_else(invalid)?;
+        let Some(n) = (1..=5).find(|n| occupied.insert(*n)) else {
+            skipped.push(format!("{}：> 5", name(&paths[i].0)));
+            paths[i].1.clear();
+            continue;
+        };
         paths[i].1 = format!("{n}.{}", ext(&paths[i].1)).into();
     }
+    paths.retain(|(_, p)| !p.as_os_str().is_empty());
     if occupied.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -665,16 +692,23 @@ struct Staged {
     dir: PathBuf,
     reduced: bool,
 }
-fn stage(tmp: &Path, mut plan: Plan, extracted: bool) -> io::Result<Vec<Staged>> {
+fn stage(
+    tmp: &Path,
+    mut plan: Plan,
+    extracted: bool,
+    skipped: &mut Vec<String>,
+) -> io::Result<Vec<Staged>> {
     let mut ready = vec![];
     for (i, (dest, paths)) in plan.iter_mut().enumerate() {
         let dir = tmp.join(i.to_string());
         let cat = dest.iter().nth(1).and_then(|s| s.to_str()).unwrap_or("");
-        if matches!(
-            cat,
-            "kill_sounds" | "kill_voices" | "weapon_kill_sounds" | "weapon_kill_voices"
-        ) {
-            numbered(paths)?
+        if dest.starts_with("audio")
+            && matches!(
+                cat,
+                "kill_sounds" | "kill_voices" | "weapon_kill_sounds" | "weapon_kill_voices"
+            )
+        {
+            numbered(paths, skipped)?
         }
         fs::create_dir(&dir)?;
         if dest.starts_with("kill_icons") {
@@ -700,7 +734,7 @@ fn stage(tmp: &Path, mut plan: Plan, extracted: bool) -> io::Result<Vec<Staged>>
                 io::copy(&mut fs::File::open(p)?, &mut file)?;
             }
         }
-        if dest.starts_with("audio/death") {
+        if dest.starts_with("audio/death") && paths.len() == 1 && stem(&paths[0].1) == name(dest) {
             for (_, filename) in paths.iter() {
                 ready.push(Staged {
                     dest: dest.clone(),
@@ -721,10 +755,13 @@ fn stage(tmp: &Path, mut plan: Plan, extracted: bool) -> io::Result<Vec<Staged>>
 fn publish(root: &Path, dest: &Path, staged: &Path) -> io::Result<String> {
     let parent = ensure(root, dest.parent().unwrap())?;
     let death = dest.starts_with("audio/death");
-    let taken: BTreeSet<_> = entries(&parent, !death)
+    let mut taken: BTreeSet<_> = entries(&parent, true)
         .iter()
-        .map(|p| if death { stem(p) } else { name(p) }.to_lowercase())
+        .map(|p| name(p).to_lowercase())
         .collect();
+    if death {
+        taken.extend(files(&parent, AUDIO).iter().map(|p| stem(p).to_lowercase()));
+    }
     for n in 1u64.. {
         let s = if n == 1 {
             name(dest).to_owned()
@@ -734,7 +771,7 @@ fn publish(root: &Path, dest: &Path, staged: &Path) -> io::Result<String> {
         if taken.contains(&s.to_lowercase()) {
             continue;
         }
-        let target = if death {
+        let target = if death && staged.is_file() {
             parent.join(format!("{s}.{}", ext(staged)))
         } else {
             parent.join(&s)
@@ -786,7 +823,7 @@ fn one(root: &Path, src: &Path, r: &mut ImportReport) -> io::Result<()> {
         ));
     }
     paths.sort();
-    let before = r.skipped.len();
+    let before = r.skipped.len() + r.loose.len();
     // 单独拖入现有目录中的一个风格时保留最近的类别和武器上下文。
     let mut label = title;
     if !has(src, &["zip"]) {
@@ -799,11 +836,12 @@ fn one(root: &Path, src: &Path, r: &mut ImportReport) -> io::Result<()> {
             label = name(parent);
         }
     }
-    let plan = plan(&base, label, &paths, r)?;
-    if plan.is_empty() && before == r.skipped.len() {
+    let extracted = m.is_file() && has(src, &["zip"]);
+    let plan = plan(&base, label, &paths, r, extracted)?;
+    if plan.is_empty() && before == r.skipped.len() + r.loose.len() {
         return Err(invalid());
     }
-    let ready = stage(&tmp.0, plan, m.is_file() && has(src, &["zip"]))?;
+    let ready = stage(&tmp.0, plan, extracted, &mut r.skipped)?;
     for Staged { dest, dir, reduced } in ready {
         let s = publish(root, &dest, &dir)?;
         let key = dest
@@ -813,6 +851,49 @@ fn one(root: &Path, src: &Path, r: &mut ImportReport) -> io::Result<()> {
             .next()
             .unwrap()
             .to_string_lossy();
+        let shelf = match key.as_ref() {
+            "kill_icons" => Shelf::Icon,
+            "flash_images" => Shelf::FlashImage,
+            k => Shelf::Sound {
+                kind: match k {
+                    "kill_sounds" | "weapon_kill_sounds" => Kill,
+                    "kill_voices" | "weapon_kill_voices" => Voice,
+                    "gun_sounds" => Gun,
+                    "switch_weapons" => Switch,
+                    "reload_sounds" => Reload,
+                    "grenade_sounds" => Grenade,
+                    "death" => Death,
+                    "flash_audio" => Flash,
+                    _ => Cue,
+                },
+            },
+        };
+        let idx = r
+            .styles
+            .iter()
+            .position(|v| v.name == s && v.shelf == shelf)
+            .unwrap_or_else(|| {
+                r.styles.push(Installed {
+                    shelf,
+                    name: s.clone(),
+                    weapons: vec![],
+                });
+                r.styles.len() - 1
+            });
+        if matches!(
+            key.as_ref(),
+            "weapon_kill_sounds"
+                | "weapon_kill_voices"
+                | "gun_sounds"
+                | "switch_weapons"
+                | "reload_sounds"
+                | "grenade_sounds"
+        ) {
+            let weapons = &mut r.styles[idx].weapons;
+            weapons.push(id(name(dest.parent().unwrap())).to_owned());
+            weapons.sort();
+            weapons.dedup();
+        }
         let label = CATEGORIES
             .iter()
             .find(|v| v.0 == key)
@@ -835,4 +916,284 @@ pub fn import(root: &Path, paths: &[PathBuf]) -> ImportReport {
         }
     }
     report
+}
+
+fn destination(
+    new: &NewStyle,
+    weapon: Option<&Weapon>,
+    f: &model::NewFile,
+) -> Result<(PathBuf, String), StyleError> {
+    use StyleError::*;
+    let mut dir = PathBuf::from("audio");
+    let base = match new.kind {
+        Kill | Voice => {
+            let lvl = f.level.filter(|n| (1..=5).contains(n)).ok_or(BadSlot)?;
+            let cat = if new.kind == Kill {
+                "kill_sounds"
+            } else {
+                "kill_voices"
+            };
+            if let Some(w) = weapon {
+                dir.push(format!("weapon_{cat}"));
+                dir.push(w.gsi)
+            } else {
+                dir.push(cat)
+            }
+            format!("{lvl}{}", if f.headshot { "-headshot" } else { "" })
+        }
+        Cue => {
+            let cue = f.cue.ok_or(BadSlot)?;
+            if let Some(&(key, _)) = ROUNDS.iter().find(|v| v.1 == cue) {
+                dir.push("round_sounds");
+                dir.push(key);
+                key.into()
+            } else if let Some((_, tokens)) = BOMB.iter().find(|v| v.0 == cue) {
+                dir.push("c4_sounds");
+                tokens[0].into()
+            } else if cue == Cue::LowHealth {
+                dir.push("health_warning");
+                "1".into()
+            } else {
+                return Err(BadSlot);
+            }
+        }
+        Gun | Switch | Reload | Grenade => {
+            let w = weapon.ok_or(BadWeapon)?;
+            let cat = match new.kind {
+                Gun => "gun_sounds",
+                Switch => "switch_weapons",
+                Reload => "reload_sounds",
+                _ => "grenade_sounds",
+            };
+            dir.push(cat);
+            dir.push(bucket(cat, &[w.id]).ok_or(BadWeapon)?);
+            "1".into()
+        }
+        Death => {
+            dir.push("death");
+            if new.files.len() == 1 {
+                new.name.clone()
+            } else {
+                "1".into()
+            }
+        }
+        Flash => {
+            dir = "flash_audio".into();
+            "1".into()
+        }
+    };
+    Ok((dir.join(&new.name), base))
+}
+
+pub fn make(root: &Path, roots: &[PathBuf], new: &NewStyle) -> Result<Installed, StyleError> {
+    use StyleError::*;
+    let s = &new.name;
+    if !safe(s) || !valid(s) || s.trim() != s {
+        return Err(BadName);
+    }
+    if new.files.is_empty() {
+        return Err(Empty);
+    }
+    let shelf = Shelf::Sound { kind: new.kind };
+    for r in std::iter::once(root).chain(roots.iter().map(PathBuf::as_path)) {
+        if !manage::parts(r, shelf, s, s)?.is_empty() {
+            return Err(Exists);
+        }
+    }
+    let weapon = new
+        .weapon
+        .as_deref()
+        .filter(|w| !w.is_empty())
+        .map(|w| Weapon::by_id(id(w)).ok_or(BadWeapon))
+        .transpose()?;
+    if weapon.is_some() && matches!(new.kind, Death | Flash | Cue) {
+        return Err(BadWeapon);
+    }
+    if matches!(new.kind, Kill | Voice) && new.files.iter().all(|f| f.headshot) {
+        return Err(BadSlot);
+    }
+    let mut plan = Plan::new();
+    let mut counts = BTreeMap::new();
+    for f in &new.files {
+        let (dest, base) = destination(new, weapon, f)?;
+        let p = Path::new(&f.path);
+        if !has(p, AUDIO) || new.kind == Flash && has(p, &["ogg"]) {
+            return Err(BadAudio(p.into()));
+        }
+        let m = fs::symlink_metadata(p)?;
+        if m.len() > health::MAX_FILE {
+            return Err(TooLarge);
+        }
+        if !m.is_file() || link(&m) || !health::audio(p) {
+            return Err(BadAudio(p.into()));
+        }
+        let n = counts.entry((dest.clone(), base.clone())).or_insert(0usize);
+        *n += 1;
+        let key = match new.kind {
+            Death | Flash if new.files.len() > 1 => format!("{:05}", *n),
+            Gun if *n <= 5 => n.to_string(),
+            _ if *n == 1 => base,
+            Kill | Voice if *n <= 5 && (new.kind == Kill || weapon.is_none()) => {
+                format!("{base}-{n}")
+            }
+            _ => return Err(BadSlot),
+        };
+        plan.entry(dest)
+            .or_default()
+            .push((p.into(), format!("{key}.{}", ext(p)).into()));
+    }
+    let tmp = Temp::new(root)?;
+    let ready = stage(&tmp.0, plan, false, &mut vec![])?;
+    let mut moves = vec![];
+    for item in &ready {
+        let parent = ensure(root, item.dest.parent().unwrap())?;
+        let flat = item.dir.is_file();
+        let target = if flat {
+            parent.join(name(&item.dir))
+        } else {
+            root.join(&item.dest)
+        };
+        moves.push((item.dir.clone(), target));
+    }
+    for (i, (src, dst)) in moves.iter().enumerate() {
+        if let Err(e) = manage::move_one(src, dst) {
+            for (from, to) in moves[..i].iter().rev() {
+                manage::move_one(to, from)?
+            }
+            return Err(e.into());
+        }
+    }
+    Ok(Installed {
+        shelf,
+        name: s.clone(),
+        weapons: weapon.into_iter().map(|w| w.id.to_owned()).collect(),
+    })
+}
+
+pub fn export(roots: &[PathBuf], shelf: Shelf, name_: &str, to: &Path) -> Result<(), StyleError> {
+    use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
+    use StyleError::*;
+    if !safe(name_) || !valid(name_) {
+        return Err(BadName);
+    }
+    let mut members = BTreeMap::new();
+    let mut seen_dirs = BTreeSet::new();
+    let mut bombs = vec![];
+    for root in roots {
+        for (src, dst) in manage::parts(root, shelf, name_, name_)? {
+            let rel = dst.strip_prefix(root).map_err(|_| invalid())?;
+            let mut add = |path: PathBuf, relative: PathBuf| {
+                let key = relative.to_string_lossy().replace('\\', "/");
+                members.entry(key.to_lowercase()).or_insert((key, path));
+            };
+            if src.is_file() {
+                if matches!(shelf, Shelf::Sound { kind: Kill | Voice }) {
+                    let (prefix, _, _) = flat_style(&src).ok_or_else(invalid)?;
+                    let suffix = &name(&src)[prefix.len()..];
+                    add(src.clone(), rel.parent().unwrap().join(name_).join(suffix));
+                } else {
+                    add(src, rel.into())
+                }
+                continue;
+            }
+            if rel.starts_with("audio/c4_sounds") {
+                let paths = files(&src, AUDIO)
+                    .into_iter()
+                    .filter(|p| !name(p).starts_with(['.', '~', '$']))
+                    .collect::<Vec<_>>();
+                if !paths.is_empty() {
+                    bombs.push((rel.to_owned(), paths));
+                }
+                continue;
+            }
+            if seen_dirs.contains(rel) {
+                continue;
+            }
+            let mut paths = vec![];
+            walk(&src, 0, &mut paths)?;
+            for p in paths {
+                let sub = p.strip_prefix(&src).unwrap();
+                let depth = sub.components().count();
+                if sub
+                    .iter()
+                    .any(|s| s.to_string_lossy().starts_with(['.', '~', '$']))
+                {
+                    continue;
+                }
+                let include = match shelf {
+                    Shelf::Sound { .. } => depth == 1 && has(&p, AUDIO),
+                    Shelf::FlashImage => depth == 1 && has(&p, FLASH_IMG),
+                    Shelf::Icon if src.parent() == Some(root) => depth == 1 && has(&p, FRAME),
+                    Shelf::Icon => match depth {
+                        1 => {
+                            matches!(name(&p), "style.json" | "preview.png")
+                                || level(&stem(&p).to_lowercase()) && allowed(&p)
+                        }
+                        2 => level(&name(p.parent().unwrap()).to_lowercase()) && has(&p, FRAME),
+                        _ => false,
+                    },
+                };
+                if include {
+                    seen_dirs.insert(rel.to_owned());
+                    add(p.clone(), rel.join(sub))
+                }
+            }
+        }
+    }
+    // 多个根里的 C4 目录按事件合并，单独的无名安放声合并后也得能认出。
+    let merge = bombs.len() > 1;
+    let mut selected = BTreeSet::new();
+    for (rel, paths) in bombs {
+        let single = paths.len() == 1;
+        for p in paths {
+            let mut file = name(&p).to_owned();
+            if merge {
+                let cue = bomb_cue(&p).or_else(|| single.then_some(Cue::BombPlanted));
+                if let Some(cue) = cue {
+                    if !selected.insert(cue) {
+                        continue;
+                    }
+                    if bomb_cue(&p).is_none() {
+                        file = format!("planted-{file}")
+                    }
+                }
+            }
+            let key = rel.join(file).to_string_lossy().replace('\\', "/");
+            members.entry(key.to_lowercase()).or_insert((key, p));
+        }
+    }
+    if members.is_empty() {
+        return Err(Missing);
+    }
+    if members.len() > 5000 {
+        return Err(TooLarge);
+    }
+    let parent = to
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let temp = Temp::new(parent)?;
+    let file = temp.0.join("pack.zip");
+    let mut zip = ZipWriter::new(fs::File::create_new(&file)?);
+    // 已压缩的素材直接存储，避免纯色图等触发解包倍率限制。
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    let mut total = 0;
+    for (key, p) in members.into_values() {
+        if !key.split('/').all(safe) {
+            return Err(BadName);
+        }
+        let mut input = fs::File::open(p)?;
+        let len = input.metadata()?.len();
+        if len > health::MAX_FILE || total + len > 500 * 1024 * 1024 {
+            return Err(TooLarge);
+        }
+        total += len;
+        zip.start_file(key, options).map_err(io::Error::other)?;
+        if io::copy(&mut input.by_ref().take(len + 1), &mut zip)? != len {
+            return Err(invalid().into());
+        }
+    }
+    zip.finish().map_err(io::Error::other)?.sync_all()?;
+    fs::rename(file, to)?;
+    Ok(())
 }
