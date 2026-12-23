@@ -190,7 +190,7 @@ pub fn normalize(s: &mut Settings) -> Vec<String> {
     );
     retain!(s.cues.styles, |_, v| style(v), "提示音");
     range!(s.cues.low_health_below, 1, 100, 20, "残血线");
-    range!(s.cues.low_health_every_ms, 0, 3600000, 5000, "提醒间隔");
+    range!(s.cues.low_health_every_ms, 0, 3600000, 0, "提醒间隔");
     let e = &mut s.effects;
     range!(e.strength, 0., 4., 1., "特效强度");
     range!(e.width, 0.001, 1., 0.1, "特效宽度");
@@ -228,13 +228,54 @@ pub fn normalize(s: &mut Settings) -> Vec<String> {
         vec![],
         "自绘准心"
     );
-    hotkey!(c.reset_key, "mouse1");
-    hotkey!(c.reset_second_key, "mouse2");
+    // 游戏自己的键名和全局快捷键不同，写入前由 cfg 再做白名单和冲突检查。
+    for (attack, fallback) in [
+        (&mut c.reset_key, "mouse1"),
+        (&mut c.reset_second_key, "mouse2"),
+    ] {
+        let game_key = attack.trim().to_ascii_lowercase();
+        if matches!(
+            game_key.as_str(),
+            "mwheelup"
+                | "mwheeldown"
+                | "ins"
+                | "del"
+                | "pgup"
+                | "pgdn"
+                | "uparrow"
+                | "downarrow"
+                | "leftarrow"
+                | "rightarrow"
+                | "rshift"
+                | "rctrl"
+                | "ralt"
+                | "kp_ins"
+                | "kp_end"
+                | "kp_downarrow"
+                | "kp_pgdn"
+                | "kp_leftarrow"
+                | "kp_5"
+                | "kp_rightarrow"
+                | "kp_home"
+                | "kp_uparrow"
+                | "kp_pgup"
+                | "kp_del"
+                | "kp_slash"
+                | "kp_multiply"
+                | "kp_minus"
+                | "kp_plus"
+                | "kp_enter"
+        ) {
+            *attack = game_key;
+        } else {
+            hotkey!(*attack, fallback);
+        }
+    }
     let f = &mut s.flash;
     check!(f.color, color(&f.color), "#43e8ff".into(), "闪光颜色");
     f.color.make_ascii_lowercase();
-    range!(f.opacity, 0., 1., 0.6, "闪光透明度");
-    range!(f.image_opacity, 0., 1., 0.4, "图片透明度");
+    range!(f.opacity, 0.01, 1., 0.6, "闪光透明度");
+    range!(f.image_opacity, 0.01, 1., 0.4, "图片透明度");
     range!(f.sound_volume, 0., 1., 0.6, "闪光音量");
     range!(f.fade_ms, 0, 60000, 1400, "闪光时间");
     check!(
@@ -270,10 +311,11 @@ pub fn normalize(s: &mut Settings) -> Vec<String> {
     let m = &mut s.magnifier;
     range!(m.zoom, 1., 32., 2., "放大倍率");
     range!(m.sens_scale, 0.05, 5., 0.82, "灵敏度倍率");
-    range!(m.base_sens, 0.001, 100., 1., "基础灵敏度");
+    range!(m.base_sens, 0.01, 20., 1., "基础灵敏度");
     for v in &mut m.offset {
         range!(*v, -1000., 1000., 0., "放大偏移");
     }
+    range!(m.hold_delay_ms, 0, 500, 0, "放大延迟");
     hotkey!(m.key, "mouse2");
     hotkey!(m.sync_key, "scrolllock");
     retain!(m.weapons, |k| known(k), "放大武器");
@@ -283,7 +325,7 @@ pub fn normalize(s: &mut Settings) -> Vec<String> {
         "武器倍率"
     );
     let vm = &mut s.viewmodel;
-    range!(vm.auto_every_ms, 1, 3600000, 3000, "切换间隔");
+    range!(vm.auto_every_ms, 200, 3600000, 3000, "切换间隔");
     for p in &mut vm.presets {
         range!(p.fov, 54., 68., 68., "视野");
         range!(p.x, -2., 2.5, 2.5, "横向偏移");
@@ -318,25 +360,24 @@ pub fn normalize(s: &mut Settings) -> Vec<String> {
     range!(u.show_ms, 0, 3600000, 10000, "瞄点显示时间");
     let music = &mut s.music;
     range!(music.volume, 0., 1., 0.5, "音乐音量");
-    range!(music.revive_volume, 0., 1., 0.4, "复活音量");
+    range!(music.revive_volume, 0., 1., 0.2, "复活音量");
     check!(
         music.death_volume,
         music.death_volume.is_none_or(|v| (0.0..=1.).contains(&v)),
         None,
         "阵亡音量"
     );
-    for n in [&mut music.fade_in_ms, &mut music.fade_out_ms] {
-        range!(*n, 0, 60000, 500, "音乐渐变时间");
-    }
+    range!(music.fade_in_ms, 0, 60000, 500, "音乐渐变时间");
+    range!(music.fade_out_ms, 0, 60000, 300, "音乐渐变时间");
     let b = &mut s.soundboard;
     hotkey!(b.ptt_key, "v");
-    range!(b.volume, 0., 1., 0.65, "音板音量");
+    range!(b.volume, 0., 2., 1., "音板音量");
     range!(b.ptt_release_ms, 0, 60000, 500, "开麦延迟");
     for slot in &mut b.slots {
         if !slot.key.is_empty() {
             hotkey!(slot.key, "");
         }
-        range!(slot.volume, 0., 1., 0.8, "音板单项音量");
+        range!(slot.volume, 0., 2., 1., "音板单项音量");
     }
     let a = &mut s.afterlife;
     check!(

@@ -131,7 +131,9 @@ impl<B: Backend> Runtime<B> {
                 }
             }
         }
-        if animating {
+        if let Some(wait) = self.state.waiting(now).filter(|_| !animating) {
+            Some(wait.min(Duration::from_millis(16)))
+        } else if animating {
             Some(self.backend.frame())
         } else if self.state.listening() || self.last != RESET {
             Some(Duration::from_millis(16))

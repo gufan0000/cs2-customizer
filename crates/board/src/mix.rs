@@ -74,7 +74,7 @@ impl Reader {
 
 pub(crate) fn gain(x: f32) -> f32 {
     if x.is_finite() {
-        x.clamp(0., 1.5)
+        x.clamp(0., 2.)
     } else {
         0.
     }
@@ -102,7 +102,11 @@ impl Voice {
         let end = clip.frames().min(clip.sample_rate() as usize * 60);
         Self {
             clip,
-            level: gain(level),
+            level: if level.is_finite() {
+                level.clamp(0., 4.)
+            } else {
+                0.
+            },
             at: 0.,
             end,
             forwarded,

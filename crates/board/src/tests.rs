@@ -160,7 +160,7 @@ fn slots_restart_replace_resample_and_limit() {
         .play(Voice::new(loud.clone(), 9., false));
     let mut sample = [0.];
     out.fill(&mut sample, 1, 100);
-    assert_eq!(sample, [0.6]);
+    assert!(sample[0] > 0.8 && sample[0] < 1.);
     out.0.lock().unwrap().play(Voice::new(loud, 1.5, true));
     assert!(out.fill(&mut sample, 1, 100));
     assert!(sample[0] > 0.8 && sample[0] < 1.);
@@ -247,4 +247,18 @@ fn stalled_output_releases_even_when_ready() {
     let (b, keys, _) = setup(true, false);
     press(&b, &keys);
     assert!(!keys.recv_timeout(Duration::from_secs(2)).unwrap());
+}
+
+#[test]
+fn two_gains_multiply_before_limiting() {
+    let mut out = Ear(Bus::default());
+    let clip = Clip::from_pcm(100, vec![[0.1; 2], [1.; 2]]);
+    out.0
+        .lock()
+        .unwrap()
+        .play(Voice::new(clip, gain(2.) * gain(2.), false));
+    let mut buf = [0.; 2];
+    out.fill(&mut buf, 1, 100);
+    assert_eq!(buf[0], 0.4);
+    assert!((0.8..=1.).contains(&buf[1]));
 }

@@ -1,6 +1,6 @@
 use input::Press;
 use model::{HoldOrToggle, Magnifier as Config, Weapon};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub enum Event {
     Configure(Box<Config>),
@@ -25,7 +25,7 @@ pub struct State {
     config: Config,
     weapon: Option<String>,
     alive: bool,
-    pressed: [bool; 2],
+    pressed: [Option<Instant>; 2],
     active: bool,
     from: View,
     target: View,
@@ -44,7 +44,7 @@ impl State {
             config: Config::default(),
             weapon: None,
             alive: false,
-            pressed: [false; 2],
+            pressed: [None; 2],
             active: false,
             from: NORMAL,
             target: NORMAL,
@@ -55,7 +55,21 @@ impl State {
         [Some(&self.config.key), self.config.second_key.as_deref()]
     }
     pub fn listening(&self) -> bool {
-        self.active || self.from != NORMAL || self.target != NORMAL
+        self.pressed.iter().any(Option::is_some)
+            || self.active
+            || self.from != NORMAL
+            || self.target != NORMAL
+    }
+    pub fn waiting(&self, now: Instant) -> Option<Duration> {
+        if self.active {
+            return None;
+        }
+        let delay = Duration::from_millis(self.config.hold_delay_ms.into());
+        self.pressed
+            .iter()
+            .flatten()
+            .min()
+            .map(|at| delay.saturating_sub(now.saturating_duration_since(*at)))
     }
     pub fn accepts(&self, key: &str) -> bool {
         self.config.on
@@ -105,29 +119,40 @@ impl State {
                             self.active = !self.active
                         }
                     } else {
-                        self.pressed[i] = p.down;
-                        self.active = self.pressed.contains(&true)
+                        if p.down {
+                            self.pressed[i].get_or_insert(now);
+                        } else {
+                            self.pressed[i] = None;
+                        }
                     }
                 }
             }
-            Event::Tick if self.active && self.config.trigger == HoldOrToggle::Hold => {
+            Event::Tick
+                if self.pressed.iter().any(Option::is_some)
+                    && self.config.trigger == HoldOrToggle::Hold =>
+            {
                 for i in 0..2 {
-                    if self.pressed[i] && !self.keys()[i].is_some_and(&held) {
-                        self.pressed[i] = false;
+                    if self.pressed[i].is_some() && !self.keys()[i].is_some_and(&held) {
+                        self.pressed[i] = None;
                     }
                 }
-                reset |= !self.pressed.contains(&true);
+                reset |= self.pressed == [None; 2];
             }
             Event::Tick => (),
         }
         let m = &self.config;
+        if m.trigger == HoldOrToggle::Hold {
+            self.active = self.pressed.iter().flatten().any(|t| {
+                now.saturating_duration_since(*t).as_millis() >= u128::from(m.hold_delay_ms)
+            });
+        }
         let weapon = self
             .weapon
             .as_ref()
             .filter(|id| m.weapons.contains(id) && Weapon::by_id(id).is_some());
         if reset || !m.on || !self.alive || weapon.is_none() {
             self.active = false;
-            self.pressed = [false; 2];
+            self.pressed = [None; 2];
             self.from = NORMAL;
             self.target = NORMAL;
         }

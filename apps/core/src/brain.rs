@@ -16,6 +16,7 @@ pub enum Action {
     Preload,
     // Downstream consumers subscribe here, after spectator filtering.
     Dispatch(E),
+    FollowedKill(u32, bool),
 }
 #[derive(Debug)]
 pub struct Sound {
@@ -587,6 +588,9 @@ impl Brain {
             E::ReloadEnded { .. } => out.push(Action::Stop(Group::Reload)),
             _ => {}
         }
+        if st.spectating && matches!(e,E::Flashed{amount} if *amount>0) {
+            return out;
+        }
         if st.spectating
             && self.s.general.mute_spectating
             && !matches!(e, E::Cue { cue: Cue::Assist } | E::Flashed { amount: 0 })
@@ -599,6 +603,11 @@ impl Brain {
         }
         if !followed(e, st) {
             out.push(Action::Dispatch(e.clone()));
+        } else if let E::Kill {
+            streak, headshot, ..
+        } = e
+        {
+            out.push(Action::FollowedKill(*streak, *headshot));
         }
         // 中途接入时，首包还没有血量变化事件。
         let initial_low = matches!(e, E::MatchReset { .. })
@@ -663,6 +672,8 @@ impl Brain {
                 }
                 out.push(a)
             }
+            // 来晚了的不再补响，画面和状态上面已经清过
+            E::Death if stale => (),
             E::Death => {
                 let cues = &self.s.cues;
                 if enabled(&self.s, CueGroup::Death) && cues.death_duck && !st.spectating {

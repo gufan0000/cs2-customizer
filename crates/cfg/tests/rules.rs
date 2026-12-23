@@ -251,3 +251,22 @@ fn mixed_double_kill_uses_headshot_color() {
     );
     assert_eq!(rt.take_change().unwrap(), "cl_hud_color 9\n");
 }
+
+#[test]
+fn reset_bindings_validate_both_keys() {
+    let mut s = enabled();
+    for (first, second) in [
+        ("x", "7"),
+        ("mouse5", "k"),
+        ("8", "mouse3"),
+        ("mwheelup", "kp_enter"),
+    ] {
+        s.crosshair.reset_key = first.into();
+        s.crosshair.reset_second_key = second.into();
+        let text = main_text(&s);
+        assert!(text.contains(&format!("bind {first} +quickrepos_attack")));
+        assert!(text.contains(&format!("bind {second} +quickrepos_attack2")));
+    }
+    s.crosshair.reset_second_key = "x;quit".into();
+    assert!(compile(&s, 12345).is_err());
+}

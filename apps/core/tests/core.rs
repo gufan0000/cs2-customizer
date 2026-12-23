@@ -249,14 +249,27 @@ fn pipe_gsi_snapshots_and_crash_recovery() {
         "cl_hud_color 2"
     );
     let diagnosis = f.call(json!({"cmd":"diagnose"}));
-    assert_eq!(diagnosis["checks"].as_array().unwrap().len(), 7);
+    assert_eq!(diagnosis["checks"].as_array().unwrap().len(), 9);
     assert_eq!(diagnosis["checks"][4]["id"], "data");
     assert_eq!(diagnosis["checks"][4]["ok"], true);
+    f.call(json!({"cmd":"rescan"}));
+    let mut silence = wav();
+    silence[44..].fill(0);
+    silence.extend([0, 0]);
+    fs::write(style.join("1.wav"), silence).unwrap();
+    f.call(json!({"cmd":"rescan"}));
+    f.call(json!({"cmd":"rescan"}));
+    let waves = f.call(json!({"cmd":"peaks","kind":"kill","style":"A"}));
+    assert_eq!(waves[0][89], 0);
     let mut second = f.command().spawn().unwrap();
     assert!(wait(|| second.try_wait().unwrap()).success());
+    let mut libraries = 0;
     let mut pushed = false;
     loop {
         let v = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        if v["type"] == "libraryChanged" {
+            libraries += 1
+        }
         if v["type"] == "settings" {
             pushed = true
         }
@@ -265,6 +278,7 @@ fn pipe_gsi_snapshots_and_crash_recovery() {
         }
     }
     assert!(pushed);
+    assert_eq!(libraries, 1);
     assert!(f.child.as_mut().unwrap().try_wait().unwrap().is_none());
     f.kill();
     let h = f.start();
@@ -486,5 +500,138 @@ fn game_files_trouble_recovers_without_another_edit() {
     fs::remove_dir(&main).unwrap();
     thread::sleep(Duration::from_secs(2));
     wait(|| (main.is_file() && troubles() == json!([])).then_some(()));
+    f.quit();
+}
+
+#[test]
+fn assets_previews_and_links() {
+    let mut f = Fixture::new();
+    let h = f.start();
+    assert_eq!(
+        h["links"],
+        json!({"source":"https://github.com/gufan0000/cs2-customizer","cable":"https://vb-audio.com/Cable/"})
+    );
+    let err = |c: Value| {
+        let r = f.raw(format!("{c}\n").as_bytes());
+        assert!(r["err"].is_string(), "{r}");
+        r["err"].clone()
+    };
+    assert_eq!(
+        err(json!({"cmd":"preview","what":{"type":"aim"}})),
+        "还没有瞄点图"
+    );
+    for what in [
+        json!({"type":"flash","ms":500}),
+        json!({"type":"hint"}),
+        json!({"type":"screen","streak":2,"headshot":true}),
+    ] {
+        assert_eq!(
+            err(json!({"cmd":"preview","what":what})),
+            "画面这一块没能启动。把软件退出再打开；还不行就更新一下显卡驱动"
+        );
+    }
+    for bad in ["..", "../x", "x\\y", "C:foo", "con", "x."] {
+        err(json!({"cmd":"openAim","map":bad}));
+        err(json!({"cmd":"flashFile","name":bad}));
+    }
+    f.call(json!({"cmd":"openAim","map":"de_fixture"}));
+    assert!(f.dir.join("library/utility_guides/de_fixture").is_dir());
+    let path = f.dir.join("sound.WAV");
+    fs::write(&path, wav()).unwrap();
+    let preview = |p: &std::path::Path| json!({"cmd":"preview","what":{"type":"file","path":p}});
+    f.call(preview(&path));
+    f.call(json!({"cmd":"stopPreview"}));
+    let bad = f.dir.join("sound.exe");
+    fs::write(&bad, wav()).unwrap();
+    err(preview(&bad));
+    let broken = f.dir.join("broken.mp3");
+    fs::write(&broken, b"broken").unwrap();
+    err(preview(&broken));
+    let installed=f.call(json!({"cmd":"makeStyle","make":{"name":"New","kind":"kill","files":[{"path":path,"level":1,"headshot":false}]}}));
+    assert_eq!(installed["name"], "New");
+    f.call(json!({"cmd":"openStyle","shelf":installed["shelf"],"name":"New"}));
+    let zip = f.dir.join("new.zip");
+    f.call(json!({"cmd":"exportStyle","shelf":installed["shelf"],"name":"New","path":zip}));
+    assert!(fs::read(zip).unwrap().starts_with(b"PK"));
+    let dir = f.dir.join("library/flash_images/Light");
+    fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("1.png");
+    fs::write(
+        &png,
+        [
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4, 0, 0, 0, 4,
+            8, 6, 0, 0, 0, 169, 241, 158, 126, 0, 0, 0, 15, 73, 68, 65, 84, 120, 156, 99, 248, 143,
+            6, 24, 72, 23, 0, 0, 120, 60, 63, 193, 88, 238, 41, 168, 0, 0, 0, 0, 73, 69, 78, 68,
+            174, 66, 96, 130,
+        ],
+    )
+    .unwrap();
+    f.call(json!({"cmd":"rescan"}));
+    assert_eq!(
+        PathBuf::from(
+            f.call(json!({"cmd":"flashFile","name":"Light"}))
+                .as_str()
+                .unwrap()
+        ),
+        png
+    );
+    f.call(json!({"cmd":"editIcon","style":"TestIcon","slot":{"level":1,"headshot":false},"act":{"type":"put","path":png,"cut":{}}}));
+    let icons = f.call(json!({"cmd":"iconInfo","style":"TestIcon"}));
+    assert_eq!(icons[0]["frames"], 1);
+    assert_eq!(
+        f.call(json!({"cmd":"library"}))["icons"],
+        json!(["TestIcon"])
+    );
+    for i in 0..5 {
+        fs::create_dir_all(f.dir.join(format!("library/kill_icons/Empty{i}"))).unwrap();
+    }
+    let checks = f.call(json!({"cmd":"diagnose"}));
+    let check = checks["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["id"] == "library")
+        .unwrap();
+    assert_eq!(check["ok"], false);
+    assert_eq!(check["now"].as_str().unwrap().matches("Empty").count(), 3);
+    f.quit();
+}
+
+#[test]
+fn snapshot_update_keeps_original_and_shared_crosshair_notes() {
+    let mut f = Fixture::new();
+    let mut h = f.start();
+    let id = f.call(json!({"cmd":"takeSnapshot","name":"A"}))["id"].clone();
+    f.call(json!({"cmd":"renameSnapshot","id":id,"name":"B"}));
+    h["settings"]["volume"]["master"] = json!(0.25);
+    f.set(&h);
+    f.call(json!({"cmd":"updateSnapshot","id":id}));
+    let saved = f.call(json!({"cmd":"snapshots"}));
+    let list = saved.as_array().unwrap();
+    let backup = list
+        .iter()
+        .find(|v| v["auto"] == true && v["name"] == "B")
+        .unwrap();
+    assert!(list.iter().any(|v| v["id"] == id && v["name"] == "B"));
+    f.call(json!({"cmd":"restoreSnapshot","id":backup["id"]}));
+    assert_eq!(
+        f.call(json!({"cmd":"hello"}))["settings"]["volume"]["master"],
+        1.
+    );
+    f.call(json!({"cmd":"restoreSnapshot","id":id}));
+    assert_eq!(
+        f.call(json!({"cmd":"hello"}))["settings"]["volume"]["master"],
+        0.25
+    );
+    let code = f.call(json!({"cmd":"shareCrosshair"}));
+    let read = |code: Value| f.call(json!({"cmd":"readCrosshair","code":code}));
+    let plain = read(code.clone());
+    assert_eq!(plain["notes"], json!([]));
+    assert!(plain["crosshair"]["size"].is_number());
+    let mut x = cfg::sharecode::decode(code.as_str().unwrap()).unwrap();
+    x.follow_recoil = true;
+    x.style = 2;
+    let custom = read(json!(cfg::sharecode::encode(&x).unwrap()));
+    assert_eq!(custom["notes"].as_array().unwrap().len(), 2);
     f.quit();
 }

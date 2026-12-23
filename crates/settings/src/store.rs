@@ -313,6 +313,18 @@ impl Store {
         }
         Ok(s)
     }
+    pub fn rename_snapshot(&self, id: &str, name: &str) -> io::Result<()> {
+        let mut saved = self.read_snapshot(id)?;
+        saved.meta.name = name.into();
+        save(&self.dir.join(format!("snapshot-{id}.json")), &saved)
+    }
+    pub fn update_snapshot(&mut self, id: &str) -> io::Result<()> {
+        let mut saved = self.read_snapshot(id)?;
+        self.write_snapshot(&saved.meta.name, true, saved.settings, Some(id))?;
+        saved.settings = self.raw.clone();
+        saved.meta.at = now().as_secs() as u32;
+        save(&self.dir.join(format!("snapshot-{id}.json")), &saved)
+    }
     pub fn delete_snapshot(&self, id: &str) -> io::Result<()> {
         self.read_snapshot(id)?;
         retry(|| fs::remove_file(self.dir.join(format!("snapshot-{id}.json"))))
@@ -348,13 +360,19 @@ impl Store {
         self.list().unwrap_or_default()
     }
     pub fn take_snapshot(&mut self, name: &str, auto: bool) -> io::Result<Snapshot> {
-        self.write_snapshot(name, auto, self.raw.clone())
+        self.write_snapshot(name, auto, self.raw.clone(), None)
     }
     /// 把另一份设置直接存成方案，不动现在用的
     pub fn add_snapshot(&mut self, name: &str, s: &Settings) -> io::Result<Snapshot> {
-        self.write_snapshot(name, false, serde_json::to_value(s)?)
+        self.write_snapshot(name, false, serde_json::to_value(s)?, None)
     }
-    fn write_snapshot(&mut self, name: &str, auto: bool, settings: Value) -> io::Result<Snapshot> {
+    fn write_snapshot(
+        &mut self,
+        name: &str,
+        auto: bool,
+        settings: Value,
+        keep: Option<&str>,
+    ) -> io::Result<Snapshot> {
         let list = self.list()?;
         let same = list.iter().filter(|s| s.auto == auto).count();
         if !auto && same >= MANUAL {
@@ -367,7 +385,12 @@ impl Store {
         } else {
             0
         };
-        let oldest: Vec<_> = list.iter().rev().filter(|s| s.auto).take(remove).collect();
+        let oldest: Vec<_> = list
+            .iter()
+            .rev()
+            .filter(|s| s.auto && Some(s.id.as_str()) != keep)
+            .take(remove)
+            .collect();
         let time = now();
         let last = list
             .first()

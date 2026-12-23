@@ -352,6 +352,11 @@ fn death_duck_is_independent_of_playback() {
         event(&mut b, E::Death).as_slice(),
         [Action::Dispatch(_), Action::Duck(_), Action::Play(_)]
     ));
+    assert!(matches!(
+        b.receive(&E::Death, &GameState::default(), 0, true)
+            .as_slice(),
+        [Action::Dispatch(_)]
+    ));
     b.s.cues.death = None;
     assert!(
         matches!(event(&mut b,E::Death).as_slice(),[Action::Dispatch(_),Action::Duck(d)] if d.to == 0.)
@@ -513,7 +518,7 @@ fn group_off_skips_play_duck_and_preload() {
     assert!(!b.paths().contains(plays(&a)[0].path.as_ref().unwrap()));
 }
 #[test]
-fn followed_death_and_kill_are_sound_only() {
+fn followed_only_draws_kills() {
     let mut b = fixture();
     b.s.general.mute_spectating = false;
     let st = GameState {
@@ -522,10 +527,30 @@ fn followed_death_and_kill_are_sound_only() {
     };
     for e in [kill(), E::Death, fire()] {
         let a = b.event(&e, &st, 0);
+        assert_eq!(
+            a.iter().any(|x| matches!(x, Action::FollowedKill(..))),
+            matches!(e, E::Kill { .. })
+        );
         assert!(!plays(&a).is_empty() && !a.iter().any(|a| matches!(a, Action::Dispatch(_))));
     }
 }
 
+#[test]
+fn muted_spectator_never_draws_kills() {
+    let mut b = fixture();
+    b.s.general.mute_spectating = true;
+    let a = b.event(
+        &kill(),
+        &GameState {
+            spectating: true,
+            ..Default::default()
+        },
+        0,
+    );
+    assert!(!a
+        .iter()
+        .any(|x| matches!(x, Action::FollowedKill(..) | Action::Dispatch(_))));
+}
 #[test]
 fn retry_generic_same_level_then_first() {
     let mut b = fixture();

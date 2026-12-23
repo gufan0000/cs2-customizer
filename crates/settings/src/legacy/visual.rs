@@ -204,6 +204,7 @@ fn mag_key(k: String) -> String {
 fn magnifier(r: &mut Reader, m: &mut Magnifier) {
     m.on = r.get("magnifier_enabled", false);
     let v = r.obj("magnifier");
+    m.hold_delay_ms = r.field(v, "debounce_time", 150);
     m.zoom = r.field(v, "zoom_factor", 2.);
     let old = r.field(v, "hotkey", "右键".to_string());
     m.key = mag_key(r.field(v, "primary_hotkey", old.clone()));

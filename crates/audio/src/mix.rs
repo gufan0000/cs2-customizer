@@ -506,6 +506,21 @@ mod tests {
         assert!(x[4800..].iter().all(|v| *v == 0.))
     }
     #[test]
+    fn board_gain_and_limit() {
+        for (input, expected) in [(0.1, Some(0.4)), (1., None)] {
+            let mut m = Mixer::new(48000);
+            let mut p = play(Preview, input, 100);
+            p.gain = 4.;
+            m.play(p);
+            let x = render(&mut m, 1)[0];
+            if let Some(v) = expected {
+                assert_eq!(x, v)
+            } else {
+                assert!((0.8..=1.).contains(&x))
+            }
+        }
+    }
+    #[test]
     fn limiter_and_resample_length() {
         for rate in [44100, 96000] {
             let mut m = Mixer::new(rate);

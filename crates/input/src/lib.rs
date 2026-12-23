@@ -35,7 +35,7 @@ struct State {
 impl State {
     fn devices(&self) -> [bool; 2] {
         [
-            self.watch.iter().any(|(k, _)| k.vk > 6),
+            self.watch.iter().any(|(k, _)| k.vk > 6 || k.mods != 0),
             self.watch.iter().any(|(k, _)| k.vk <= 6),
         ]
     }
@@ -55,7 +55,7 @@ impl State {
             }
         }
         for &(key, ref name) in &self.watch {
-            let start = down && key.vk == vk && (vk <= 6 || key.mods == mods);
+            let start = down && key.vk == vk && (vk <= 6 && key.mods == 0 || key.mods == mods);
             if start {
                 self.active.push(key)
             } else if !down

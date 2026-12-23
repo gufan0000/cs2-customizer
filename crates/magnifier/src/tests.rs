@@ -109,12 +109,34 @@ fn hold_and_reverse() {
     assert_eq!(*r.backend.log.borrow(), PAIR.repeat(2));
 }
 #[test]
+fn delayed_hold_cancels_and_waits_for_each_key() {
+    let t = Instant::now();
+    let mut r = setup(t);
+    r.run(
+        Event::Configure(Box::new(Config {
+            hold_delay_ms: 150,
+            ..config()
+        })),
+        t,
+    );
+    assert!(r.run(press("mouse2", true), t).is_some());
+    r.run(press("f8", true), t + ms(100));
+    r.run(press("mouse2", false), t + ms(149));
+    assert_eq!(r.run(Event::Tick, t + ms(249)), Some(ms(1)));
+    assert!(r.backend.log.borrow().is_empty());
+    assert_eq!(r.last, RESET);
+    r.run(Event::Tick, t + ms(250));
+    r.run(Event::Tick, t + ms(340));
+    assert_eq!(r.last.0, 2.);
+}
+#[test]
 fn toggle_double() {
     let t = Instant::now();
     let mut r = setup(t);
     r.run(
         Event::Configure(Box::new(Config {
             trigger: HoldOrToggle::Toggle,
+            hold_delay_ms: 500,
             ..config()
         })),
         t,

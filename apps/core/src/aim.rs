@@ -37,7 +37,11 @@ enum Open {
     /// 正在选位置，或已经选了第几个位置、在选道具
     Pick { place: Option<usize>, page: usize },
     /// 图亮着，到这个时刻为止
-    Picture(u64),
+    Picture {
+        until: Option<u64>,
+        renew: Option<u64>,
+        guide: Guide,
+    },
 }
 #[derive(Default)]
 pub struct Aim {
@@ -140,6 +144,39 @@ pub fn maps(roots: &[PathBuf]) -> Vec<model::AimMap> {
         .collect()
 }
 
+// 画面层一张卡最多留十分钟，提前续上，最后一段仍按原定时刻结束。
+fn duration(g: &mut Guide, now: u64, until: Option<u64>) -> Option<u64> {
+    let left = until.map_or(u64::MAX, |t| t.saturating_sub(now));
+    g.ms = left.min(600_000) as u32;
+    (left > 600_000).then_some(now + 590_000)
+}
+fn picture(s: &Utility, spot: Spot, ms: u32) -> Guide {
+    Guide {
+        title: spot.name,
+        images: spot.images,
+        opacity: s.opacity,
+        scale: s.scale,
+        x: s.x,
+        y: s.y,
+        ms,
+    }
+}
+pub fn preview(roots: &[PathBuf], s: &Utility) -> Option<Show> {
+    for root in roots {
+        for (map, _) in dirs(&root.join("utility_guides")) {
+            for side in [Team::T, Team::Ct] {
+                if let Some(spot) = load(std::slice::from_ref(root), &map, side)
+                    .into_iter()
+                    .flat_map(|(_, v)| v)
+                    .next()
+                {
+                    return Some(Show::Guide(Some(picture(s, spot, 4000))));
+                }
+            }
+        }
+    }
+    None
+}
 impl Aim {
     pub fn new(dir: &Path) -> Self {
         let file = dir.join("aim-used.json");
@@ -229,7 +266,7 @@ impl Aim {
         match std::mem::take(&mut self.open) {
             Open::No => vec![],
             Open::Pick { .. } => vec![Show::Menu(None)],
-            Open::Picture(_) => vec![Show::Guide(None)],
+            Open::Picture { .. } => vec![Show::Guide(None)],
         }
     }
     /// 按下或松开了瞄点键。`Err` 是打不开的原因
@@ -244,7 +281,7 @@ impl Aim {
         let on = match self.open {
             Open::No => false,
             Open::Pick { .. } => true,
-            Open::Picture(until) => now < until,
+            Open::Picture { until, .. } => until.is_none_or(|end| now < end),
         };
         if !down {
             return Ok(if s.trigger == HoldOrToggle::Hold {
@@ -256,11 +293,16 @@ impl Aim {
         if on {
             return Ok(self.close());
         }
-        let (Some(map), Some(team), true) = (&st.map, st.team, st.alive && st.connected) else {
+        let (Some(map), Some(team), true) =
+            (&st.map, st.team, st.alive && st.connected && !st.spectating)
+        else {
             return Ok(vec![]);
         };
         // 创意工坊的图名前面带一串编号
         self.map = map.rsplit('/').next().unwrap_or(map).to_owned();
+        if !crate::assets::plain(&self.map) {
+            return Ok(vec![]);
+        }
         self.places = load(roots, &self.map, team);
         if self.places.is_empty() {
             return Err(format!("{}还没有瞄点图", words::map(&self.map)));
@@ -322,24 +364,41 @@ impl Aim {
             let _ = fs::write(&self.file, v);
         }
         // 按住才显示的，松手时收；旧版里 0 也是一直留着
-        let ms = if s.trigger == HoldOrToggle::Hold || s.show_ms == 0 {
-            600_000
-        } else {
-            s.show_ms
+        let until =
+            (s.trigger != HoldOrToggle::Hold && s.show_ms != 0).then(|| now + u64::from(s.show_ms));
+        let mut guide = picture(s, spot, 0);
+        let renew = duration(&mut guide, now, until);
+        self.open = Open::Picture {
+            until,
+            renew,
+            guide: guide.clone(),
         };
-        self.open = Open::Picture(now + u64::from(ms));
-        vec![
-            Show::Menu(None),
-            Show::Guide(Some(Guide {
-                title: spot.name,
-                images: spot.images,
-                opacity: s.opacity,
-                scale: s.scale,
-                x: s.x,
-                y: s.y,
-                ms,
-            })),
-        ]
+        vec![Show::Menu(None), Show::Guide(Some(guide))]
+    }
+    pub fn renewal(&self) -> Option<u64> {
+        match self.open {
+            Open::Picture { renew, .. } => renew,
+            _ => None,
+        }
+    }
+    pub fn renew(&mut self, now: u64) -> Option<Show> {
+        if !crate::due(self.renewal(), now) {
+            return None;
+        }
+        let Open::Picture {
+            until,
+            renew,
+            guide,
+        } = &mut self.open
+        else {
+            return None;
+        };
+        if until.is_some_and(|t| now >= t) {
+            self.open = Open::No;
+            return Some(Show::Guide(None));
+        }
+        *renew = duration(guide, now, *until);
+        Some(Show::Guide(Some(guide.clone())))
     }
 }
 
@@ -400,6 +459,24 @@ mod tests {
         assert!(a.picking());
         a.digit("escape", &s, 0);
         assert!(!a.picking());
+        st.spectating = true;
+        assert!(a.hotkey(true, &s, &st, &roots, 0).unwrap().is_empty());
+        st.spectating = false;
+        assert!(matches!(preview(&roots,&s),Some(Show::Guide(Some(g))) if g.ms==4000));
+        let s = Utility {
+            show_ms: 0,
+            trigger: HoldOrToggle::Toggle,
+            ..s
+        };
+        a.hotkey(true, &s, &st, &roots, 0).unwrap();
+        a.digit("1", &s, 0);
+        a.digit("1", &s, 0);
+        assert!(a.renew(590000).is_some());
+        assert!(a.renew(1180000).is_some());
+        assert!(matches!(
+            a.hotkey(true, &s, &st, &roots, 1200000).unwrap().as_slice(),
+            [Show::Guide(None)]
+        ));
         st.alive = false;
         assert!(a.hotkey(true, &s, &st, &roots, 0).unwrap().is_empty());
         st.alive = true;

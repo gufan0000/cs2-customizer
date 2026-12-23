@@ -55,19 +55,9 @@ fn music(r: &mut Reader, m: &mut Music) {
         });
     }
 }
-fn gain(r: &mut Reader, x: f32) -> f32 {
-    if (1.0..=2.).contains(&x) && x > 1. {
-        r.notes
-            .push("开麦音板的音量超过了最大值，改成最大了".into());
-        1.
-    } else {
-        x
-    }
-}
 fn board(r: &mut Reader, b: &mut Soundboard) {
     b.on = r.get("voice_output_enabled", false);
-    let volume = r.get("voice_output_volume", 1.);
-    b.volume = gain(r, volume);
+    b.volume = r.get("voice_output_volume", 1.);
     b.mode = r.choice(
         "voice_output_mode",
         BoardMode::Replace,
@@ -94,7 +84,7 @@ fn board(r: &mut Reader, b: &mut Soundboard) {
                     .field::<Option<String>>(v, "key", None)
                     .unwrap_or_default(),
                 path: path.into(),
-                volume: gain(r, volume),
+                volume,
             });
         }
     }

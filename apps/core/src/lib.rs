@@ -1,5 +1,6 @@
 //! 常驻的核心：收游戏数据，出声、画面、按键都在这里。设置界面是另一个进程。
 mod aim;
+mod assets;
 mod brain;
 mod extras;
 mod game;
@@ -7,6 +8,7 @@ mod pipe;
 mod sound;
 mod storage;
 mod tools;
+mod video_mode;
 mod win;
 mod words;
 
@@ -19,7 +21,7 @@ use model::*;
 use overlay::{Look, Overlay, Show};
 use serde_json::{json, Value};
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     env, fs,
     io::Write,
     net::{Ipv4Addr, TcpStream},
@@ -43,9 +45,9 @@ enum Msg {
     Packet(u16, Packet),
     Listen(pipe::Subscriber),
     Closed(u64),
-    LibraryChanged(Box<library::Library>),
+    LibraryChanged(Box<assets::Scan>),
     /// 一套素材改了名；`to` 空 = 删了
-    Restyled(Shelf, String, Option<String>, Box<library::Library>),
+    Restyled(Shelf, String, Option<String>, Box<assets::Scan>),
     Probe(Option<cfg::RunningGame>, Option<PathBuf>, bool),
     Key(input::Press),
     Extra(extras::Report),
@@ -53,6 +55,12 @@ enum Msg {
     Fetching(u8),
     Show,
     AudioChanged,
+    Exclusive(bool),
+    PreviewFile(
+        u64,
+        Option<Arc<audio::Clip>>,
+        SyncSender<Result<(), &'static str>>,
+    ),
     Loaded(sound::Request, std::sync::Weak<audio::Clip>),
     /// 哪个界面进程，是不是自己崩掉的
     UiExit(u32, bool),
@@ -102,6 +110,10 @@ impl Receiver {
 struct Core {
     data: Data,
     roots: Vec<PathBuf>,
+    stamp: u64,
+    links: BTreeMap<String, String>,
+    desktop: Option<Overlay>,
+    desktop_until: Option<u64>,
     test: bool,
     bus: Bus,
     pipe: String,
@@ -160,6 +172,28 @@ fn heard(f: &Forward, k: SoundKind) -> bool {
         SoundKind::Cue | SoundKind::Grenade => f.cues,
         SoundKind::Flash => false,
     }
+}
+fn crosshair_notes(c: &cfg::sharecode::Crosshair) -> Vec<String> {
+    let mut notes = vec![];
+    if c.follow_recoil {
+        notes.push("准心固定在屏幕中心，不跟随后坐力移动".into());
+    }
+    if matches!(c.style, 0 | 1 | 2 | 5 | 7) {
+        notes.push("准心按静止时的样子画，不会随开枪扩散".into());
+    }
+    if matches!(c.style, 7 | 8) {
+        notes.push("四角和方框按十字画".into());
+    }
+    if c.outline_mode == 2 {
+        notes.push("半描边按全描边画".into());
+    }
+    if c.legacy
+        .as_ref()
+        .is_some_and(|l| l.deployed_weapon_gap_enabled)
+    {
+        notes.push("换武器时准心间隙不会变".into());
+    }
+    notes
 }
 fn stop_flash(old: &Flash, new: &Flash) -> bool {
     old.on && old.sound && !(new.on && new.sound)
@@ -289,7 +323,63 @@ impl Core {
             s.show(what)
         }
     }
-    /// 画面要用的设置和素材变了
+    fn preview_screen(&mut self, show: Show, now: u64) -> Result<(), String> {
+        let screen = self.screen.as_ref().ok_or(words::NO_SCREEN)?;
+        let s = &self.brain.s;
+        // 普通画面层在桌面会丢掉卡片，关闭的闪光也不会画。试看用独立设置，不改游戏里的开关。
+        let (look, ms) = match &show {
+            Show::FlashPreview { ms } => {
+                let mut look = Look {
+                    flash: s.flash.clone(),
+                    ..Default::default()
+                };
+                look.flash.on = true;
+                if let Some(style) = &s.flash.image {
+                    look.flash_images = self.brain.lib.flash_images(style).to_vec();
+                }
+                (
+                    look,
+                    u64::from((*ms).min(5000)) + u64::from(s.flash.fade_ms) + 500,
+                )
+            }
+            Show::Kill { .. } if !s.effects.on && !s.kill_icon.on && !s.crosshair.on => {
+                let mut look = Look {
+                    effects: s.effects.clone(),
+                    ..Default::default()
+                };
+                look.effects.on = true;
+                (look, u64::from(s.effects.duration_ms) + 500)
+            }
+            Show::Hint { .. } | Show::Guide(_) => (Look::default(), 4500),
+            _ => {
+                screen.show(show);
+                return Ok(());
+            }
+        };
+        if self.desktop.is_none() {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN,
+            };
+            let h = overlay::screen_height() as i32;
+            let w =
+                unsafe { GetSystemMetrics(SM_CXSCREEN) * h / GetSystemMetrics(SM_CYSCREEN).max(1) };
+            self.desktop = Overlay::start_in(Some([0, 0, w, h])).ok();
+        }
+        let desktop = self.desktop.as_ref().ok_or(words::NO_SCREEN)?;
+        desktop.show(Show::Clear);
+        desktop.show(Show::Look(Box::new(look)));
+        desktop.show(show);
+        self.desktop_until = Some(now + ms);
+        Ok(())
+    }
+    fn refresh_assets(&mut self) {
+        // 图标目录相同时画面层沿用旧图集，先解除引用再重载。
+        let empty = Look::new(&self.brain.s, None, vec![]);
+        self.draw(Show::Look(Box::new(empty)));
+        self.look();
+        self.audio.refresh(&self.brain);
+        self.push(Push::LibraryChanged)
+    }
     fn look(&self) {
         let (s, lib) = (&self.brain.s, &self.brain.lib);
         let icon = s.kill_icon.style.as_ref().and_then(|v| lib.icon_dir(v));
@@ -487,6 +577,11 @@ impl Core {
                     }
                     self.push(Push::Event { event })
                 }
+                Action::FollowedKill(streak, headshot) => self.draw(Show::Kill {
+                    streak,
+                    headshot,
+                    preview: false,
+                }),
                 Action::Duck(d) => self.audio.duck(d),
                 Action::Play(p) => {
                     let (k, style) = (words::kind(p.kind), p.style.clone());
@@ -716,6 +811,53 @@ impl Core {
     }
     fn request(&mut self, c: Call, now: u64) -> Reply {
         match c {
+            Call::MakeStyle { .. }
+            | Call::EditIcon { .. }
+            | Call::IconInfo { .. }
+            | Call::ExportStyle { .. }
+            | Call::OpenStyle { .. }
+            | Call::OpenAim { .. }
+            | Call::Rescan => assets::request(c, self.roots.clone(), self.bus.clone(), self.test),
+            Call::Preview {
+                what: Preview::File { path },
+            } => {
+                let id = self.audio.begin_file();
+                let bus = self.bus.clone();
+                Box::new(move || {
+                    let path = PathBuf::from(path);
+                    let valid = path.extension().is_some_and(|x| {
+                        ["mp3", "wav", "ogg", "flac", "m4a"]
+                            .iter()
+                            .any(|e| x.eq_ignore_ascii_case(e))
+                    });
+                    let clip = if valid && path.is_file() {
+                        audio::Clips::new(0).get(&path).ok()
+                    } else {
+                        None
+                    };
+                    let (tx, rx) = mpsc::sync_channel(1);
+                    let _ = bus.send(Msg::PreviewFile(id, clip, tx));
+                    match rx.recv().unwrap_or(Err("no_device")) {
+                        Ok(()) => json!({"ok":null}),
+                        Err(e) => json!({"err":words::why(e)}),
+                    }
+                })
+            }
+            Call::Diagnose => {
+                self.game.status.output_device = self.audio.name();
+                let data = self
+                    .last_packet
+                    .is_some_and(|at| now.saturating_sub(at) < 30000);
+                let mut diagnosis = self.game.diagnose(&self.brain.s, data);
+                if !self.data.dir.join("copy-pending").exists() {
+                    self.brain.missing(&mut diagnosis.checks);
+                }
+                let roots = self.roots.clone();
+                Box::new(move || {
+                    diagnosis.checks.push(assets::check(&roots));
+                    json!({"ok":diagnosis})
+                })
+            }
             Call::Elevate => {
                 let test = self.test;
                 Box::new(move || {
@@ -767,9 +909,7 @@ impl Core {
                     let _guard = IMPORT.lock().unwrap_or_else(|e| e.into_inner());
                     let paths = paths.into_iter().map(PathBuf::from).collect::<Vec<_>>();
                     let report = library::import(&roots[0], &paths);
-                    let _ = tx.send(Msg::LibraryChanged(Box::new(library::Library::scan(
-                        &roots,
-                    ))));
+                    let _ = tx.send(Msg::LibraryChanged(assets::Scan::new(&roots)));
                     json!({"ok":report})
                 })
             }
@@ -852,7 +992,7 @@ impl Core {
             if let Err(e) = done {
                 return json!({"err":words::style(&e)});
             }
-            let lib = Box::new(library::Library::scan(&roots));
+            let lib = assets::Scan::new(&roots);
             let _ = tx.send(Msg::Restyled(shelf, from, to, lib));
             json!({"ok":null})
         })
@@ -875,7 +1015,7 @@ impl Core {
                         .map(Into::into)
                         .collect(),
                     sample_song: self.sample.map(Into::into),
-                    links: Default::default(),
+                    links: self.links.clone(),
                 }))
             }
             Call::SetSettings { base, settings } => {
@@ -883,15 +1023,25 @@ impl Core {
             }
             Call::Preview { what } => {
                 self.audio.stop_preview();
-                if let Preview::Screen { streak, headshot } = what {
-                    if self.screen.is_none() {
-                        return Err(words::NO_SCREEN.into());
-                    }
-                    self.draw(Show::Kill {
-                        streak,
-                        headshot,
+                let show = match &what {
+                    Preview::Screen { streak, headshot } => Some(Show::Kill {
+                        streak: *streak,
+                        headshot: *headshot,
                         preview: true,
-                    });
+                    }),
+                    Preview::Flash { ms } => Some(Show::FlashPreview { ms: (*ms).max(1) }),
+                    Preview::Hint => Some(Show::Hint {
+                        text: self.brand.name.into(),
+                        corner: self.brain.s.general.osd_corner,
+                    }),
+                    Preview::Aim => Some(
+                        aim::preview(&self.roots, &self.brain.s.utility).ok_or("还没有瞄点图")?,
+                    ),
+                    _ => None,
+                };
+                if let Some(show) = show {
+                    self.preview_screen(show, now)?;
+                    return Ok(Value::Null);
                 }
                 let actions = self.brain.preview(what);
                 self.actions(actions, "", now)?;
@@ -913,15 +1063,40 @@ impl Core {
             | Call::OpenFolder { .. }
             | Call::ReadSongs { .. } => unreachable!(),
             Call::MakeStyle { .. }
-            | Call::FlashFile { .. }
             | Call::EditIcon { .. }
             | Call::IconInfo { .. }
             | Call::ExportStyle { .. }
             | Call::OpenStyle { .. }
             | Call::OpenAim { .. }
             | Call::Rescan
-            | Call::RenameSnapshot { .. }
-            | Call::UpdateSnapshot { .. } => Err("还没做好".into()),
+            | Call::Diagnose => unreachable!(),
+            Call::FlashFile { name } => {
+                if !assets::plain(&name) {
+                    return Err(words::style(&library::StyleError::BadName));
+                }
+                let path = self
+                    .brain
+                    .lib
+                    .flash_images(&name)
+                    .first()
+                    .filter(|p| p.is_file())
+                    .ok_or_else(|| words::style(&library::StyleError::Missing))?;
+                Ok(json!(path))
+            }
+            Call::RenameSnapshot { id, name } => {
+                self.data
+                    .store
+                    .rename_snapshot(&id, &name)
+                    .map_err(|e| words::io(&e))?;
+                Ok(Value::Null)
+            }
+            Call::UpdateSnapshot { id } => {
+                self.data
+                    .store
+                    .update_snapshot(&id)
+                    .map_err(|e| words::io(&e))?;
+                Ok(Value::Null)
+            }
             Call::StopFetch => {
                 self.fetching.store(true, Relaxed);
                 Ok(Value::Null)
@@ -962,17 +1137,6 @@ impl Core {
                 self.guard_hud();
                 Ok(Value::Null)
             }
-            Call::Diagnose => {
-                self.game.status.output_device = self.audio.name();
-                let data = self
-                    .last_packet
-                    .is_some_and(|at| now.saturating_sub(at) < 30000);
-                let mut diagnosis = self.game.diagnose(&self.brain.s, data);
-                if !self.data.dir.join("copy-pending").exists() {
-                    self.brain.missing(&mut diagnosis.checks);
-                }
-                Ok(json!(diagnosis))
-            }
             Call::Microphones => Ok(json!(if self.test {
                 vec![]
             } else {
@@ -980,20 +1144,25 @@ impl Core {
             })),
             Call::Quit => Ok(Value::Null),
             Call::ReadCrosshair { code } => {
-                let x = cfg::sharecode::decode(code.trim())
-                    .and_then(|c| c.to_model(overlay::screen_height() as u16))
+                let decoded = cfg::sharecode::decode(code.trim()).map_err(words::sharecode)?;
+                let notes = crosshair_notes(&decoded);
+                let x = decoded
+                    .to_model(overlay::screen_height() as u16)
                     .map_err(words::sharecode)?;
                 // 码里没有的（开关、击杀动画）留着现在的
-                Ok(json!(Crosshair {
-                    shape: x.shape,
-                    size: x.size,
-                    gap: x.gap,
-                    thickness: x.thickness,
-                    outline: x.outline,
-                    color: x.color,
-                    opacity: x.opacity,
-                    dot: x.dot,
-                    ..self.brain.s.crosshair.clone()
+                Ok(json!(SharedCrosshair {
+                    notes,
+                    crosshair: Crosshair {
+                        shape: x.shape,
+                        size: x.size,
+                        gap: x.gap,
+                        thickness: x.thickness,
+                        outline: x.outline,
+                        color: x.color,
+                        opacity: x.opacity,
+                        dot: x.dot,
+                        ..self.brain.s.crosshair.clone()
+                    }
                 }))
             }
             Call::ShareCrosshair => {
@@ -1027,7 +1196,7 @@ impl Core {
                     Some(b) if b.status().cable => b.play(index as usize),
                     // 还没装好虚拟声卡也能先听听
                     _ => {
-                        let failed = self.audio.file(slot.path.as_ref(), slot.volume);
+                        let failed = self.audio.file(slot.path.as_ref(), b.volume * slot.volume);
                         failed.map_err(words::why)?
                     }
                 }
@@ -1165,14 +1334,20 @@ impl Core {
                     return false;
                 }
             }
-            Msg::LibraryChanged(lib) => {
-                self.brain.lib = *lib;
-                self.look();
-                self.audio.preload(&self.brain);
-                self.push(Push::LibraryChanged)
+            Msg::Exclusive(value) => self.game.status.exclusive_fullscreen = value,
+            Msg::PreviewFile(id, clip, reply) => {
+                let _ = reply.try_send(self.audio.finish_file(id, clip));
+            }
+            Msg::LibraryChanged(scan) => {
+                if self.stamp != scan.stamp {
+                    self.stamp = scan.stamp;
+                    self.brain.lib = scan.lib;
+                    self.refresh_assets();
+                }
             }
             Msg::Restyled(shelf, from, to, lib) => {
-                self.brain.lib = *lib;
+                self.stamp = lib.stamp;
+                self.brain.lib = lib.lib;
                 let mut s = self.brain.s.clone();
                 if ::settings::replace_style(&mut s, shelf, &from, to.as_deref()) > 0
                     && self.set(self.data.store.get().0, s, now, None).is_err()
@@ -1181,9 +1356,7 @@ impl Core {
                     let text = format!("「{from}」改好了，但设置没存上，去它的页面重新选一次");
                     self.push(Push::Say { text })
                 }
-                self.look();
-                self.audio.preload(&self.brain);
-                self.push(Push::LibraryChanged)
+                self.refresh_assets();
             }
             Msg::Probe(running, dir, admin) => {
                 self.game.probed(running, dir, admin, &self.brain.s);
@@ -1215,6 +1388,15 @@ impl Core {
             if let Some(a) = self.brain.low(self.engine.state(), now) {
                 let _ = self.actions(vec![a], "残血", now);
             }
+        }
+        if due(self.desktop_until, now) {
+            self.desktop_until = None;
+            if let Some(desktop) = self.desktop.take() {
+                thread::spawn(move || drop(desktop));
+            }
+        }
+        if let Some(show) = self.aim.renew(now) {
+            self.draw(show)
         }
         if due(self.swing, now) {
             self.swing(now)
@@ -1258,6 +1440,8 @@ impl Core {
         [
             self.engine.next_tick(),
             self.brain.low_at,
+            self.desktop_until,
+            self.aim.renewal(),
             self.brain.win_at,
             self.swing,
             self.hud.next_tick(),
@@ -1367,6 +1551,7 @@ fn start(parts: Parts) -> Result<(), Box<dyn std::error::Error>> {
         data.store.set(data.store.get().0, s.clone())?;
     }
     let mut game = game::Game::new(fixed, &s);
+    video_mode::start(&mut game.status, &bus, test);
     game.probe(&bus, &s);
     if test && port_pending {
         game.port_changed(&s, 0)?
@@ -1377,7 +1562,7 @@ fn start(parts: Parts) -> Result<(), Box<dyn std::error::Error>> {
         roots.push(env::current_exe()?.with_file_name("library"))
     }
     fs::create_dir_all(&roots[0])?;
-    let lib = library::Library::scan(&roots);
+    let assets::Scan { lib, stamp } = *assets::Scan::new(&roots);
     if let Some(old) = data.legacy.take() {
         let (tx, roots, dir) = (bus.clone(), roots.clone(), data.dir.clone());
         thread::spawn(move || {
@@ -1390,8 +1575,7 @@ fn start(parts: Parts) -> Result<(), Box<dyn std::error::Error>> {
                 &mut |_, _| {
                     // 搬好一批就先给出来，不用干等全部
                     if last.elapsed() > Duration::from_secs(2) {
-                        let lib = library::Library::scan(&roots);
-                        let _ = tx.send(Msg::LibraryChanged(Box::new(lib)));
+                        let _ = tx.send(Msg::LibraryChanged(assets::Scan::new(&roots)));
                         last = Instant::now();
                     }
                     true
@@ -1401,9 +1585,7 @@ fn start(parts: Parts) -> Result<(), Box<dyn std::error::Error>> {
             {
                 let _ = fs::remove_file(dir.join("copy-pending"));
             }
-            let _ = tx.send(Msg::LibraryChanged(Box::new(library::Library::scan(
-                &roots,
-            ))));
+            let _ = tx.send(Msg::LibraryChanged(assets::Scan::new(&roots)));
         });
     }
     let _tray = if test {
@@ -1444,6 +1626,10 @@ fn start(parts: Parts) -> Result<(), Box<dyn std::error::Error>> {
         extras,
         update: update.map(Arc::new),
         brand: parts.brand,
+        links: parts.links,
+        stamp,
+        desktop: None,
+        desktop_until: None,
         sites: parts.sites.into(),
         sample: parts.sample,
         fetching: Default::default(),
@@ -1498,6 +1684,7 @@ impl Default for Brand {
 #[derive(Default)]
 pub struct Parts {
     pub brand: Brand,
+    pub links: BTreeMap<String, String>,
     /// 能直接贴链接的音乐平台
     pub sites: Vec<Box<dyn songs::Site>>,
     /// 一首现成的歌，歌单空着时给用户先用

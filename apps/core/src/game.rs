@@ -268,6 +268,15 @@ impl Game {
     pub fn diagnose(&mut self, s: &Settings, data: bool) -> Diagnosis {
         self.locate(s);
         let mut checks = words::checks(&self.status, data, s.volume.master);
+        checks.push(model::Check {
+            id: "exclusiveFullscreen".into(),
+            ok: !self.status.exclusive_fullscreen,
+            now: if self.status.exclusive_fullscreen {
+                "CS2 设成了独占全屏，画面类功能会被挡住".into()
+            } else {
+                String::new()
+            },
+        });
         if self.admin {
             checks.push(model::Check {
                 id: "admin".into(),

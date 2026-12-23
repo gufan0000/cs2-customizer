@@ -162,6 +162,8 @@ fn snapshots_cap_restore_and_reject_paths() {
         "0123456789012345678901234567890/",
     ] {
         assert!(store.restore(id).is_err());
+        assert!(store.rename_snapshot(id, "x").is_err());
+        assert!(store.update_snapshot(id).is_err());
     }
     assert_eq!(store.snapshots(), list);
 }

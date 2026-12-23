@@ -101,3 +101,23 @@ fn scan() {
     assert_ne!(raw(16, 42, 0), raw(16, 54, 0));
     assert_eq!(raw(36, 71, 0), Key::parse("num7").unwrap().vk);
 }
+
+#[test]
+fn windows_modifier() {
+    for win in [91, 92] {
+        let mut s = listen(&["win+ctrl+f8", "f8"]);
+        let mut out = vec![];
+        for (k, d) in [
+            (win, true),
+            (162, true),
+            (119, true),
+            (win, false),
+            (119, false),
+        ] {
+            s.event(k, d, &mut out)
+        }
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].key, "win+ctrl+f8");
+        assert!(out[0].down && !out[1].down);
+    }
+}

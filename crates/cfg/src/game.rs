@@ -119,19 +119,21 @@ fn games(roots: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
     found
 }
 pub fn find_games() -> Vec<PathBuf> {
+    games(steam_roots())
+}
+pub fn steam_roots() -> Vec<PathBuf> {
     let registry=query(r#"foreach ($path in 'HKCU:\Software\Valve\Steam','HKLM:\Software\WOW6432Node\Valve\Steam','HKLM:\Software\Valve\Steam') { $item=Get-ItemProperty -LiteralPath $path -ErrorAction SilentlyContinue; $item.SteamPath; $item.InstallPath }"#).unwrap_or_default();
-    games(
-        registry
-            .lines()
-            .map(PathBuf::from)
-            .chain(
-                ["SteamPath", "SteamRoot"]
-                    .into_iter()
-                    .filter_map(std::env::var_os)
-                    .map(PathBuf::from),
-            )
-            .filter(|p| p.is_absolute()),
-    )
+    registry
+        .lines()
+        .map(PathBuf::from)
+        .chain(
+            ["SteamPath", "SteamRoot"]
+                .into_iter()
+                .filter_map(std::env::var_os)
+                .map(PathBuf::from),
+        )
+        .filter(|p| p.is_absolute())
+        .collect()
 }
 
 #[cfg(test)]

@@ -84,7 +84,7 @@ fn code(s: &str) -> Option<u16> {
     }
 }
 
-pub const MODS: [u16; 3] = [162, 164, 160];
+pub const MODS: [u16; 4] = [162, 164, 160, 91];
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Key {
     pub vk: u16,
@@ -93,14 +93,21 @@ pub struct Key {
 impl Key {
     pub fn parse(mut s: &str) -> Option<Self> {
         let mut mods = 0;
-        for (i, prefix) in ["ctrl+", "alt+", "shift+"].iter().enumerate() {
-            if let Some(rest) = s.strip_prefix(prefix) {
-                mods |= 1 << i;
-                s = rest;
+        while let Some((prefix, rest)) = s.split_once('+') {
+            let Some(i) = ["ctrl", "alt", "shift", "win"]
+                .iter()
+                .position(|p| *p == prefix)
+            else {
+                break;
+            };
+            if mods & (1 << i) != 0 {
+                return None;
             }
+            mods |= 1 << i;
+            s = rest;
         }
         let vk = code(s)?;
-        (vk > 6 || mods == 0).then_some(Self { vk, mods })
+        Some(Self { vk, mods })
     }
     pub fn held(self) -> bool {
         let pressed = |k: u16| unsafe { GetAsyncKeyState(k as i32) < 0 };

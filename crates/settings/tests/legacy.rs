@@ -319,3 +319,61 @@ fn disabled_groups_keep_selection_and_linear_gain() {
     assert!(!s.cues.on && s.cues.off.is_empty());
     assert_eq!(s.cues.styles[&Cue::RoundWin], "W");
 }
+
+#[test]
+fn migrated_controls_and_gain() {
+    for (style, want) in [("pulse", FlashStyle::Pulse), ("halo", FlashStyle::Halo)] {
+        let (s, _) = import_legacy(
+            &json!({"flash_style":style,"magnifier":{"debounce_time":243},"crosshair_reset_attack_key":"X","crosshair_reset_secondary_key":"7","voice_output_volume":2.0,"voice_output_slots":{"1":{"audio":"a","volume":1.75}}}),
+        );
+        assert_eq!(s.flash.style, want);
+        assert_eq!(s.magnifier.hold_delay_ms, 243);
+        assert_eq!(s.crosshair.reset_key, "x");
+        assert_eq!(s.crosshair.reset_second_key, "7");
+        assert_eq!(
+            (s.soundboard.volume, s.soundboard.slots[0].volume),
+            (2., 1.75)
+        );
+    }
+    assert_eq!(import_legacy(&json!({})).0.magnifier.hold_delay_ms, 150);
+    let (s, _) = import_legacy(
+        &json!({"crosshair_reset_attack_key":"MWHEELUP","crosshair_reset_secondary_key":"KP_ENTER"}),
+    );
+    assert_eq!(s.crosshair.reset_key, "mwheelup");
+    assert_eq!(s.crosshair.reset_second_key, "kp_enter");
+}
+#[test]
+fn boundary_values_and_defaults() {
+    let mut s = Settings::default();
+    normalize(&mut s);
+    s.magnifier.hold_delay_ms = 500;
+    s.magnifier.base_sens = 20.;
+    s.magnifier.sens_scale = 0.05;
+    s.magnifier.offset = [-1000., 1000.];
+    s.crosshair.opacity = 0.;
+    s.flash.opacity = 0.01;
+    s.flash.image_opacity = 0.01;
+    s.viewmodel.auto_every_ms = 200;
+    s.music.fade_out_ms = 0;
+    s.music.revive_volume = 0.;
+    s.cues.low_health_every_ms = 0;
+    let before = s.clone();
+    normalize(&mut s);
+    assert_eq!(s, before);
+    s.music.fade_out_ms = 60001;
+    s.music.revive_volume = 2.;
+    s.cues.low_health_every_ms = u32::MAX;
+    s.flash.opacity = 0.;
+    s.flash.image_opacity = 0.;
+    s.magnifier.hold_delay_ms = 501;
+    s.viewmodel.auto_every_ms = 199;
+    s.magnifier.base_sens = 0.01;
+    s.magnifier.sens_scale = 5.;
+    normalize(&mut s);
+    assert_eq!(s.music, Music::default());
+    assert_eq!(s.flash, Flash::default());
+    assert_eq!(s.cues.low_health_every_ms, 0);
+    assert_eq!(s.magnifier.hold_delay_ms, 0);
+    assert_eq!(s.viewmodel.auto_every_ms, 3000);
+    assert_eq!((s.magnifier.base_sens, s.magnifier.sens_scale), (0.01, 5.));
+}

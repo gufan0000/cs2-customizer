@@ -46,6 +46,7 @@ impl Request {
 }
 #[derive(Default)]
 struct Jobs {
+    clips: Arc<Clips>,
     demand: std::collections::VecDeque<Request>,
     priority: std::vec::IntoIter<PathBuf>,
     preload: std::vec::IntoIter<PathBuf>,
@@ -70,6 +71,7 @@ pub struct Output {
     wake: mpsc::SyncSender<()>,
     clips: Arc<Clips>,
     preview_voice: bool,
+    preview: bool,
     generation: [u64; audio::INTERRUPTS.len()],
     warm: bool,
     tracking: bool,
@@ -84,11 +86,15 @@ impl Output {
         let pending = Arc::new(Mutex::new(Jobs::default()));
         let (wake, rx) = mpsc::sync_channel(1);
         let clips = Arc::new(Clips::new(LIMIT));
-        let (cache, requests, tx) = (clips.clone(), pending.clone(), bus.clone());
+        pending.lock().unwrap().clips = clips.clone();
+        let (requests, tx) = (pending.clone(), bus.clone());
         thread::spawn(move || {
             while rx.recv().is_ok() {
                 loop {
-                    let job = requests.lock().unwrap().next();
+                    let (job, cache) = {
+                        let mut q = requests.lock().unwrap();
+                        (q.next(), q.clips.clone())
+                    };
                     match job {
                         None => break,
                         Some(Job::Load(path, false)) => cache.fill(&path),
@@ -116,11 +122,21 @@ impl Output {
             wake,
             clips,
             preview_voice: false,
+            preview: false,
             generation: [0; audio::INTERRUPTS.len()],
             warm: false,
             tracking: false,
             held: None,
         }
+    }
+    pub fn refresh(&mut self, brain: &crate::Brain) {
+        self.clips = Arc::new(Clips::new(LIMIT));
+        {
+            let mut jobs = self.pending.lock().unwrap();
+            jobs.clips = self.clips.clone();
+            jobs.demand.clear();
+        }
+        self.preload(brain);
     }
     pub fn preload(&self, brain: &crate::Brain) {
         let paths = brain.paths();
@@ -181,7 +197,9 @@ impl Output {
         }
     }
     pub fn stop_preview(&mut self) {
-        self.stop(Group::Preview);
+        if std::mem::take(&mut self.preview) {
+            self.stop(Group::Preview);
+        }
         if self.preview_voice {
             self.stop(Group::Voice);
             self.preview_voice = false;
@@ -193,6 +211,8 @@ impl Output {
         }
     }
     pub fn clear(&mut self) {
+        self.preview = false;
+        self.preview_voice = false;
         for g in &mut self.generation {
             *g += 1
         }
@@ -205,8 +225,23 @@ impl Output {
         }
     }
     /// 试放一个文件，不管它属于哪个功能
-    pub fn file(&self, path: &Path, gain: f32) -> Result<(), &'static str> {
+    pub fn file(&mut self, path: &Path, gain: f32) -> Result<(), &'static str> {
         let clip = self.clips.get(path).map_err(|_| "decode_failed")?;
+        self.play_file(clip, gain)
+    }
+    pub fn begin_file(&mut self) -> u64 {
+        self.stop_preview();
+        self.preview = true;
+        self.generation[Group::Preview as usize]
+    }
+    pub fn finish_file(&mut self, id: u64, clip: Option<Arc<Clip>>) -> Result<(), &'static str> {
+        if id != self.generation[Group::Preview as usize] {
+            return Ok(());
+        }
+        self.preview = false;
+        self.play_file(clip.ok_or("decode_failed")?, 1.)
+    }
+    fn play_file(&mut self, clip: Arc<Clip>, gain: f32) -> Result<(), &'static str> {
         if let Some(a) = &self.device {
             if a.status().sample_rate == 0 {
                 return Err("no_device");
@@ -221,12 +256,17 @@ impl Output {
                 priority: 0,
             });
         }
+        self.preview = true;
         Ok(())
     }
     /// 回来的是放的哪一段，转给队友听时要用
     pub fn play(&mut self, s: Sound, preview: bool) -> Result<Arc<Clip>, &'static str> {
         let switch = !preview && s.kind == K::Switch;
+        let voice = s.kind == K::Voice;
         let result = self.try_play(s, preview);
+        if result.is_ok() && preview && !voice {
+            self.preview = true;
+        }
         if switch && result.is_err() {
             // 补载成功后还要播这次切枪，不能把这次的请求也取消。
             if let Some(a) = &self.device {
@@ -460,4 +500,20 @@ mod tests {
         assert_eq!(route(Some(LowHealth)).0, Group::LowHealth);
         assert_eq!(route(Some(Assist)).0, Group::Assist);
     }
+}
+
+#[test]
+fn idle_stop_and_cancelled_file() {
+    let (tx, _rx) = mpsc::sync_channel(1);
+    let mut out = Output::start(Path::new("."), true, tx);
+    let first = out.generation;
+    out.stop_preview();
+    assert_eq!(out.generation, first);
+    let id = out.begin_file();
+    out.stop_preview();
+    let stopped = out.generation;
+    assert_ne!(stopped, first);
+    out.finish_file(id, Some(Clip::silence(48000, 1))).unwrap();
+    out.stop_preview();
+    assert_eq!(out.generation, stopped);
 }
