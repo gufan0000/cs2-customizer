@@ -228,3 +228,26 @@ fn scrolllock() {
     m.on = false;
     assert_eq!(magnifier_runtime(&m, false), magnifier_runtime(&m, true))
 }
+
+#[test]
+fn mixed_double_kill_uses_headshot_color() {
+    let mut h = enabled().hud;
+    h.rules.retain(|r| r.when == HudWhen::HeadshotKill);
+    h.rules[0].color = 9;
+    let mut rt = HudRuntime::new(&h);
+    rt.event(
+        1,
+        &GameEvent::Kill {
+            streak: 2,
+            headshot: true,
+            weapon: None,
+        },
+        &GameState {
+            connected: true,
+            alive: true,
+            health: 100,
+            ..Default::default()
+        },
+    );
+    assert_eq!(rt.take_change().unwrap(), "cl_hud_color 9\n");
+}

@@ -18,6 +18,10 @@ fn fixture() -> Brain {
     ));
     fs::create_dir(&dir).unwrap();
     for name in [
+        "kill_sounds/default/3-headshot",
+        "kill_sounds/default/3",
+        "kill_sounds/default/1-headshot",
+        "kill_sounds/default/1",
         "kill_sounds/A/1",
         "kill_sounds/A/1-2",
         "kill_sounds/A/1-headshot",
@@ -195,7 +199,7 @@ fn weapon_and_cue_routes_are_preloaded() {
             K::Grenade,
         ),
         (E::Death, K::Death),
-        (E::Cue { cue: Cue::RoundWin }, K::Cue),
+        (E::Cue { cue: Cue::Assist }, K::Cue),
         (fire(), K::Gun),
         (kill(), K::Kill),
     ] {
@@ -210,17 +214,15 @@ fn weapon_and_cue_routes_are_preloaded() {
         b.s = before;
     }
     for finished in [false, true] {
-        assert_ne!(
-            event(&mut b, E::ReloadEnded { finished })
-                .iter()
-                .any(|a| matches!(a, Action::Stop(Group::Reload))),
-            finished
-        );
+        assert!(event(&mut b, E::ReloadEnded { finished })
+            .iter()
+            .any(|a| matches!(a, Action::Stop(Group::Reload))));
     }
 }
 #[test]
 fn health_timer_resets_and_cancels() {
     let mut b = fixture();
+    b.s.cues.low_health_every_ms = 5000;
     let mut st = GameState {
         health: 19,
         alive: true,
@@ -230,7 +232,7 @@ fn health_timer_resets_and_cancels() {
     assert!(matches!(b.low(&st, 1), Some(Action::Play(_))));
     assert!(b.low(&st, 5000).is_none());
     assert!(b.low(&st, 5001).is_some());
-    st.health = 20;
+    st.health = 21;
     assert!(b.low(&st, 5002).is_none());
     st.health = 1;
     assert!(b.low(&st, 5003).is_some());
@@ -245,14 +247,16 @@ fn spectator_personal_and_match_events() {
         spectating: true,
         ..Default::default()
     };
-    for cue in [Cue::RoundWin, Cue::Mvp, Cue::BombPlanted] {
+    for cue in [Cue::Assist, Cue::Mvp, Cue::BombPlanted] {
         let e = E::Cue { cue };
         st.team = None;
-        assert!(plays(&b.event(&e, &st, 0)).is_empty());
+        if cue != Cue::Assist {
+            assert!(plays(&b.event(&e, &st, 0)).is_empty());
+        }
         st.team = Some(Team::Ct);
         assert_eq!(plays(&b.event(&e, &st, 0)).len(), 1);
     }
-    for e in [kill(), fire(), E::Cue { cue: Cue::Assist }] {
+    for e in [kill(), fire()] {
         assert!(plays(&b.event(&e, &st, 0)).is_empty())
     }
     b.s.general.mute_spectating = false;
@@ -357,19 +361,16 @@ fn death_duck_is_independent_of_playback() {
         spectating: true,
         ..Default::default()
     };
-    assert!(matches!(
-        b.event(&E::Death, &st, 0).as_slice(),
-        [Action::Dispatch(_)]
-    ));
+    assert!(b.event(&E::Death, &st, 0).is_empty());
     b.s.cues.on = false;
     assert!(matches!(
         event(&mut b, E::Death).as_slice(),
-        [Action::Dispatch(_)]
+        [Action::Dispatch(_), Action::Skip(K::Death, "disabled")]
     ));
 }
 
 #[test]
-fn silent_switch_interrupts_both_groups() {
+fn silent_switch_interrupts_all_weapon_groups() {
     let mut b = fixture();
     let switch = E::WeaponSwitched {
         weapon: "ak47".into(),
@@ -387,6 +388,7 @@ fn silent_switch_interrupts_both_groups() {
                 Action::Dispatch(_),
                 Action::Stop(Group::Switch),
                 Action::Stop(Group::Reload),
+                Action::Stop(Group::Gun),
                 Action::Skip(..)
             ]
         ));
@@ -415,4 +417,175 @@ fn missing_is_per_enabled_feature() {
     assert!(checks
         .iter()
         .all(|c| !c.ok && c.id == "missing" && !c.now.contains("off")));
+}
+
+#[test]
+fn victory_waits_once_in_either_order() {
+    let win = E::Cue { cue: Cue::RoundWin };
+    let mvp = E::Cue { cue: Cue::Mvp };
+    let mut b = fixture();
+    assert!(plays(&event(&mut b, win.clone())).is_empty());
+    assert!(b.victory(1199).is_none());
+    assert!(matches!(b.victory(1200), Some(Action::Play(_))));
+    assert!(plays(&event(&mut b, mvp.clone())).is_empty());
+    for early in [true, false] {
+        let mut b = fixture();
+        if !early {
+            assert!(plays(&event(&mut b, win.clone())).is_empty());
+        }
+        assert_eq!(plays(&event(&mut b, mvp.clone())).len(), 1);
+        assert!(plays(&event(&mut b, win.clone())).is_empty());
+        assert!(b.victory(1300).is_none());
+    }
+    let mut b = fixture();
+    b.s.cues.styles.remove(&Cue::Mvp);
+    assert_eq!(plays(&event(&mut b, win)).len(), 1);
+}
+#[test]
+fn threshold_once_and_stale() {
+    let mut b = fixture();
+    b.s.cues.low_health_every_ms = 0;
+    let mut st = GameState {
+        alive: true,
+        connected: true,
+        health: 20,
+        ..Default::default()
+    };
+    assert!(b.low(&st, 0).is_some());
+    st.health = 10;
+    assert!(b.low(&st, 10000).is_none());
+    st.health = 21;
+    assert!(b.low(&st, 10001).is_none());
+    st.health = 20;
+    assert!(b.low(&st, 10002).is_some());
+    let mut b = fixture();
+    assert!(plays(&b.receive(
+        &E::HealthChanged {
+            health: 20,
+            armor: 0
+        },
+        &st,
+        0,
+        true
+    ))
+    .is_empty());
+    assert!(b.low(&st, 1).is_none());
+}
+#[test]
+fn group_off_skips_play_duck_and_preload() {
+    let mut b = fixture();
+    b.s.cues.death_duck = true;
+    use CueGroup as G;
+    b.s.cues.off = vec![
+        G::Death,
+        G::Round,
+        G::LowHealth,
+        G::Bomb,
+        G::Grenade,
+        G::Match,
+    ];
+    for e in [
+        E::Death,
+        E::GrenadeThrown {
+            weapon: "smokegrenade".into(),
+        },
+        E::Cue { cue: Cue::MatchEnd },
+        E::Cue {
+            cue: Cue::LowHealth,
+        },
+        E::Cue { cue: Cue::RoundWin },
+        E::Cue {
+            cue: Cue::BombPlanted,
+        },
+        E::Cue { cue: Cue::Assist },
+    ] {
+        let a = event(&mut b, e);
+        assert!(matches!(
+            &a[..],
+            [Action::Dispatch(_), Action::Skip(_, "disabled")]
+        ));
+    }
+    assert!(b.win_at.is_none());
+    let a = b.preview(Preview::Cue {
+        cue: Cue::Mvp,
+        style: "M".into(),
+    });
+    assert!(!b.paths().contains(plays(&a)[0].path.as_ref().unwrap()));
+}
+#[test]
+fn followed_death_and_kill_are_sound_only() {
+    let mut b = fixture();
+    b.s.general.mute_spectating = false;
+    let st = GameState {
+        spectating: true,
+        ..Default::default()
+    };
+    for e in [kill(), E::Death, fire()] {
+        let a = b.event(&e, &st, 0);
+        assert!(!plays(&a).is_empty() && !a.iter().any(|a| matches!(a, Action::Dispatch(_))));
+    }
+}
+
+#[test]
+fn retry_generic_same_level_then_first() {
+    let mut b = fixture();
+    let a = b.kill(3, true, None, false);
+    let p = plays(&a)[0];
+    let names: Vec<_> = p
+        .fallback
+        .iter()
+        .map(|p| p.file_name().unwrap().to_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["3-headshot.wav", "3.wav", "1-headshot.wav", "1.wav"]
+    );
+}
+
+#[test]
+fn taser_override_and_previous_gun_voice_are_independent() {
+    let mut b = fixture();
+    b.s.kill_voice
+        .per_weapon
+        .insert("ak47".into(), Some("Q".into()));
+    b.s.kill_sound
+        .per_weapon
+        .insert("taser".into(), Some("B".into()));
+    b.event(
+        &fire(),
+        &GameState {
+            weapon: Some("ak47".into()),
+            ..Default::default()
+        },
+        0,
+    );
+    let a = b.kill(1, false, Some("taser"), false);
+    assert_eq!(plays(&a)[0].style, "B");
+    assert_eq!(plays(&a)[1].style, "Q");
+}
+
+#[test]
+fn first_low_packet_obeys_freshness() {
+    let st = GameState {
+        alive: true,
+        connected: true,
+        health: 20,
+        ..Default::default()
+    };
+    for stale in [true, false] {
+        let mut b = fixture();
+        let a = b.receive(&E::MatchReset { map: "test".into() }, &st, 0, stale);
+        assert_eq!(plays(&a).is_empty(), stale);
+        assert!(b.low(&st, 10).is_none());
+    }
+}
+
+#[test]
+fn late_mvp_cannot_replace_due_win() {
+    let mut b = fixture();
+    event(&mut b, E::Cue { cue: Cue::RoundWin });
+    let a = b.event(&E::Cue { cue: Cue::Mvp }, &GameState::default(), 1201);
+    assert_eq!(plays(&a).len(), 1);
+    assert_eq!(plays(&a)[0].cue, Some(Cue::RoundWin));
+    assert!(b.win_due(1300).is_none());
 }

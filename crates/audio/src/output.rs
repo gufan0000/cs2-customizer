@@ -42,17 +42,65 @@ enum Command {
 #[derive(Default)]
 struct Pending {
     slots: [Option<Command>; N],
+    shots: [Option<Play>; 4],
+    // 在播 5 路、待连发 5 路、回合 2 路，另留 6 个排队位置。
+    overlap: [Option<(Arc<Clip>, bool)>; 18],
+    stop_round: bool,
     // 最后一个 Arc 由生产者释放，避免在实时线程回收大块 PCM。
     current: [Option<Arc<Clip>>; N],
     retired: [Option<Arc<Clip>>; N],
 }
 impl Pending {
+    // 只在非实时线程释放最后一份引用。
+    fn collect(&mut self) {
+        self.retired.fill(None);
+        for entry in &mut self.overlap {
+            if let Some((clip, false)) = entry {
+                let queued=self.shots.iter().flatten().any(|p|Arc::ptr_eq(clip,&p.clip))
+                    || [Group::Gun,Group::Round].iter().any(|g|matches!(&self.slots[*g as usize],Some(Command::Play(p,_)) if Arc::ptr_eq(clip,&p.clip)));
+                if !queued {
+                    *entry = None;
+                }
+            }
+        }
+    }
     fn stop(&mut self, g: Group, ms: u32) {
+        if g == Group::Round {
+            self.stop_round = true;
+        }
+        if g == Group::Gun {
+            self.shots.fill(None);
+        }
         self.slots[g as usize] = Some(Command::Stop(g, ms))
     }
     fn play(&mut self, p: Play, at: Instant) {
         self.retired.fill(None);
         let i = p.group as usize;
+        if p.group == Group::Round
+            && matches!(&self.slots[i],Some(Command::Play(old,_)) if old.priority>p.priority)
+        {
+            return;
+        }
+        if p.group == Group::Gun {
+            if let Some(Command::Play(old, _)) = self.slots[i].take() {
+                self.shots.rotate_left(1);
+                self.shots[3] = Some(old);
+            }
+        }
+        if matches!(p.group, Group::Gun | Group::Round) {
+            self.slots[i] = None;
+            self.collect();
+            if !self
+                .overlap
+                .iter()
+                .flatten()
+                .any(|(c, _)| Arc::ptr_eq(c, &p.clip))
+            {
+                if let Some(entry) = self.overlap.iter_mut().find(|e| e.is_none()) {
+                    *entry = Some((p.clip.clone(), false));
+                }
+            }
+        }
         for &g in INTERRUPTS[i] {
             self.stop(g, 8)
         }
@@ -175,7 +223,11 @@ impl Audio {
             Group::Switch,
             Group::Reload,
             Group::Death,
-            Group::Cue,
+            Group::Round,
+            Group::LowHealth,
+            Group::Bomb,
+            Group::Grenade,
+            Group::Assist,
             Group::Flash,
             Group::Preview,
         ] {
@@ -257,7 +309,10 @@ fn monitor(s: &Arc<Shared>) -> Result<()> {
     let mut route = Route::default();
     let mut worker: Option<JoinHandle<()>> = None;
     while !s.quit.load(Acquire) {
-        s.pending.lock().unwrap().retired.fill(None);
+        {
+            let mut q = s.pending.lock().unwrap();
+            q.collect();
+        }
         let next = unsafe {
             device(&en).and_then(|d| {
                 let id = take_string(d.GetId()?)?;
@@ -380,9 +435,19 @@ impl Playback {
         }
     }
     fn apply(&mut self, q: &mut Pending) {
+        if std::mem::take(&mut q.stop_round) {
+            self.mix.stop(Group::Round, 1000);
+        }
+        for p in q.shots.iter_mut().filter_map(Option::take) {
+            self.mix.replace(p);
+        }
         for (i, stamp) in self.waiting.iter_mut().enumerate() {
             match q.slots[i].take() {
                 Some(Command::Play(p, at)) => {
+                    if !self.mix.accepts(&p) {
+                        q.retired[i] = Some(p.clip);
+                        continue;
+                    }
                     *stamp = (p.gain.is_finite() && p.gain > 0. && p.repeat.count > 0).then_some((
                         p.clone(),
                         at,
@@ -401,6 +466,9 @@ impl Playback {
             if !self.mix.has_voice(i) && q.retired[i].is_none() {
                 q.retired[i] = q.current[i].take();
             }
+        }
+        for (clip, active) in q.overlap.iter_mut().flatten() {
+            *active = self.mix.overlaps(clip);
         }
     }
     fn submitted(&mut self, s: &Shared, free: u32) {
@@ -509,6 +577,7 @@ mod tests {
             delay_ms: 0,
             repeat: Repeat::default(),
             fade_in_ms: 0,
+            priority: 0,
         }
     }
 
@@ -596,5 +665,19 @@ mod tests {
             assert_eq!(a.status().device.as_deref(), Some("back"));
         }
         assert_eq!(a.status().submissions, 2)
+    }
+
+    #[test]
+    fn queued_gun_packets_are_not_coalesced() {
+        let a = fake_audio();
+        let mut device = Playback::new(48000);
+        for _ in 0..5 {
+            let mut p = tone(0.1);
+            p.group = Group::Gun;
+            a.play(p);
+        }
+        assert_eq!(block(&a, &mut device, true), 0.5);
+        a.stop(Group::Gun, 0);
+        assert_eq!(block(&a, &mut device, true), 0.);
     }
 }

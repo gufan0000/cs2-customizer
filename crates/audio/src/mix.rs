@@ -9,13 +9,17 @@ pub enum Group {
     Switch,
     Reload,
     Death,
-    Cue,
+    Round,
+    Bomb,
+    LowHealth,
+    Grenade,
+    Assist,
     Flash,
     Preview,
 }
 use Group::*;
-pub(crate) const N: usize = 9;
-// 表中额外打断的组；所有组内都是最新请求胜出，普通击杀与爆头均走 Kill。
+pub(crate) const N: usize = 13;
+// 切枪、换弹和死亡打断整组枪声。
 pub const INTERRUPTS: [&[Group]; N] = [
     &[],
     &[],
@@ -23,6 +27,10 @@ pub const INTERRUPTS: [&[Group]; N] = [
     &[Reload, Gun],
     &[Switch, Gun],
     &[Switch, Reload, Gun],
+    &[],
+    &[],
+    &[],
+    &[],
     &[],
     &[],
     &[],
@@ -49,6 +57,7 @@ pub struct Play {
     pub delay_ms: u32,
     pub repeat: Repeat,
     pub fade_in_ms: u32,
+    pub priority: u8,
 }
 
 fn frames(ms: u32, rate: u32) -> u64 {
@@ -128,6 +137,23 @@ struct Lane {
     cursor: usize,
 }
 impl Lane {
+    fn stop(&mut self, rate: u32, fade_ms: u32) {
+        if fade_ms == 0 {
+            self.voice = None;
+            self.cursor = self.tail.len();
+            return;
+        }
+        if let Some(v) = &mut self.voice {
+            v.play.repeat.count = 1;
+            let n = frames(fade_ms, rate);
+            if v.pos <= 0 {
+                self.voice = None
+            } else if v.stop.is_none() {
+                v.stop = Some((n, n))
+            }
+        }
+    }
+
     fn next(&mut self, rate: u32) -> [f32; 2] {
         let mut out = [0.; 2];
         if let Some(v) = &mut self.voice {
@@ -161,7 +187,16 @@ impl Lane {
     }
 }
 
+const SHOTS: usize = 5;
+struct Burst {
+    play: Play,
+    due: u64,
+}
 pub struct Mixer {
+    guns: [Lane; SHOTS],
+    bursts: [Option<Burst>; SHOTS],
+    fading: Lane,
+
     pub(crate) rate: u32,
     lanes: [Lane; N],
     pub normalize: bool,
@@ -170,14 +205,18 @@ impl Mixer {
     pub fn new(rate: u32) -> Self {
         assert!((1000..=768000).contains(&rate));
         let len = frames(8, rate) as usize;
+        let lane = || Lane {
+            voice: None,
+            tail: vec![[0.; 2]; len].into_boxed_slice(),
+            cursor: len,
+        };
         Self {
             rate,
             normalize: true,
-            lanes: std::array::from_fn(|_| Lane {
-                voice: None,
-                tail: vec![[0.; 2]; len].into_boxed_slice(),
-                cursor: len,
-            }),
+            guns: std::array::from_fn(|_| lane()),
+            bursts: [const { None }; SHOTS],
+            fading: lane(),
+            lanes: std::array::from_fn(|_| lane()),
         }
     }
     pub fn play(&mut self, p: Play) {
@@ -186,69 +225,159 @@ impl Mixer {
         }
         self.replace(p)
     }
+    pub(crate) fn accepts(&self, p: &Play) -> bool {
+        p.group != Round
+            || self.lanes[Round as usize]
+                .voice
+                .as_ref()
+                .is_none_or(|v| v.stop.is_some() || v.play.priority <= p.priority)
+    }
     pub(crate) fn replace(&mut self, mut p: Play) {
-        let l = &mut self.lanes[p.group as usize];
-        // 尚未出声的请求（包括在等下一发的空隙）不能贡献尾音。
-        if l.voice.as_ref().is_some_and(|v| {
-            v.pos <= 0
-                || (v.pos as u64).saturating_mul(v.play.clip.rate as u64)
-                    >= v.play.clip.frames.len() as u64 * self.rate as u64
-        }) {
-            l.voice = None;
-        }
-        let overlap = l.voice.is_some() || l.cursor < l.tail.len();
-        l.fade(self.rate);
-        if !p.gain.is_finite() || p.gain <= 0. || p.repeat.count == 0 {
+        if !self.accepts(&p) || !p.gain.is_finite() || p.gain <= 0. || p.repeat.count == 0 {
             return;
         }
         p.gain = p.gain.min(16.) * if self.normalize { p.clip.gain } else { 1. };
         if p.repeat.every_ms == 0 {
-            p.repeat.count = 1
+            p.repeat.count = 1;
         }
+        if p.group == Gun {
+            if p.repeat.count > 1 {
+                let mut next = p.clone();
+                next.repeat.count -= 1;
+                next.delay_ms = 0;
+                let due = (p.delay_ms as u64 + p.repeat.every_ms as u64) * self.rate as u64 + 500;
+                let i = self.bursts.iter().position(Option::is_none).unwrap_or(0);
+                self.bursts[i] = Some(Burst { play: next, due });
+                p.repeat.count = 1;
+            }
+            self.shot(p);
+            return;
+        }
+        let l = &mut self.lanes[p.group as usize];
+        if p.group == Round {
+            p.fade_in_ms = 500;
+            if l.voice.is_some() {
+                self.fading.voice = l.voice.take();
+                self.fading.stop(self.rate, 1000);
+            }
+        }
+        Self::start(l, p, self.rate)
+    }
+    fn shot(&mut self, p: Play) {
+        // 使用最老的一路，8ms 尾音由预分配缓冲接管。
+        let i = self
+            .guns
+            .iter()
+            .position(|l| l.voice.is_none())
+            .unwrap_or(0);
+        let l = &mut self.guns[i];
+        Self::start(l, p, self.rate);
+        self.guns[i..].rotate_left(1);
+    }
+    fn start(l: &mut Lane, p: Play, rate: u32) {
+        // 尚未出声的请求（包括在等下一发的空隙）不能贡献尾音。
+        if l.voice.as_ref().is_some_and(|v| {
+            v.pos <= 0
+                || (v.pos as u64).saturating_mul(v.play.clip.rate as u64)
+                    >= v.play.clip.frames.len() as u64 * rate as u64
+        }) {
+            l.voice = None;
+        }
+        let overlap = l.voice.is_some() || l.cursor < l.tail.len();
+        l.fade(rate);
         l.voice = Some(Voice {
-            pos: -(frames(p.delay_ms, self.rate) as i64),
-            interval: p.repeat.every_ms as u64 * self.rate as u64,
+            pos: -(frames(p.delay_ms, rate) as i64),
+            interval: p.repeat.every_ms as u64 * rate as u64,
             fraction: 500,
             previous: None,
-            fade_in: frames(p.fade_in_ms.max(if overlap { 8 } else { 0 }), self.rate),
+            fade_in: frames(p.fade_in_ms.max(if overlap { 8 } else { 0 }), rate),
             stop: None,
             play: p,
         });
     }
     pub fn stop(&mut self, g: Group, fade_ms: u32) {
-        let l = &mut self.lanes[g as usize];
-        if fade_ms == 0 {
-            l.voice = None;
-            l.cursor = l.tail.len();
-            return;
-        }
-        if let Some(v) = &mut l.voice {
-            v.play.repeat.count = 1;
-            let n = frames(fade_ms, self.rate);
-            if v.pos <= 0 {
-                l.voice = None
-            } else if v.stop.is_none() {
-                v.stop = Some((n, n))
+        if g == Gun {
+            self.bursts.fill_with(|| None);
+            for l in &mut self.guns {
+                l.stop(self.rate, fade_ms);
             }
+        } else {
+            self.lanes[g as usize].stop(self.rate, if g == Round { 1000 } else { fade_ms });
         }
     }
     pub fn stop_all(&mut self) {
-        for l in &mut self.lanes {
+        self.stop(Gun, 0);
+        self.stop(Round, 1000);
+        for (i, l) in self.lanes.iter_mut().enumerate() {
+            if i == Round as usize {
+                continue;
+            }
             l.voice = None;
             l.cursor = l.tail.len()
         }
     }
+    pub(crate) fn overlaps(&self, clip: &Arc<Clip>) -> bool {
+        self.guns
+            .iter()
+            .chain([&self.fading, &self.lanes[Round as usize]])
+            .filter_map(|l| l.voice.as_ref())
+            .any(|v| Arc::ptr_eq(clip, &v.play.clip))
+            || self
+                .bursts
+                .iter()
+                .flatten()
+                .any(|b| Arc::ptr_eq(clip, &b.play.clip))
+    }
     pub(crate) fn has_voice(&self, i: usize) -> bool {
+        if i == Gun as usize {
+            return self.guns.iter().any(|l| l.voice.is_some())
+                || self.bursts.iter().any(Option::is_some);
+        }
         self.lanes[i].voice.is_some()
     }
     pub fn active(&self) -> bool {
-        self.lanes
-            .iter()
-            .any(|l| l.voice.is_some() || l.cursor < l.tail.len())
+        self.bursts.iter().any(Option::is_some)
+            || self
+                .lanes
+                .iter()
+                .chain(&self.guns)
+                .chain([&self.fading])
+                .any(|l| l.voice.is_some() || l.cursor < l.tail.len())
     }
     pub fn render(&mut self, out: &mut [f32], channels: usize) {
         out.fill(0.);
-        for l in &mut self.lanes {
+        for frame in out.chunks_exact_mut(channels) {
+            if !self.has_voice(Gun as usize) && self.guns.iter().all(|l| l.cursor == l.tail.len()) {
+                break;
+            }
+            for i in 0..SHOTS {
+                let Some(b) = &mut self.bursts[i] else {
+                    continue;
+                };
+                if b.due >= 1000 {
+                    b.due -= 1000;
+                    continue;
+                }
+                let mut shot = b.play.clone();
+                shot.repeat.count = 1;
+                b.play.repeat.count -= 1;
+                b.due += b.play.repeat.every_ms as u64 * self.rate as u64 - 1000;
+                if b.play.repeat.count == 0 {
+                    self.bursts[i] = None;
+                }
+                self.shot(shot);
+            }
+            for l in &mut self.guns {
+                let [a, b] = l.next(self.rate);
+                if channels == 1 {
+                    frame[0] += (a + b) * 0.5;
+                } else {
+                    frame[0] += a;
+                    frame[1] += b;
+                }
+            }
+        }
+        for l in self.lanes.iter_mut().chain([&mut self.fading]) {
             for frame in out.chunks_exact_mut(channels) {
                 if l.voice.is_none() && l.cursor == l.tail.len() {
                     break;
@@ -286,6 +415,7 @@ mod tests {
             delay_ms: 0,
             repeat: Repeat::default(),
             fade_in_ms: 0,
+            priority: 0,
         }
     }
     fn render(m: &mut Mixer, n: usize) -> Vec<f32> {
@@ -344,7 +474,7 @@ mod tests {
         assert_eq!(starts, [441, 3749, 7056, 10364, 13671])
     }
     #[test]
-    fn new_packet_and_stop_cancel_repeats() {
+    fn new_packet_preserves_repeats_and_stop_cancels() {
         let mut m = Mixer::new(48000);
         let mut p = play(Gun, 0.4, 480);
         p.repeat = Repeat {
@@ -355,14 +485,14 @@ mod tests {
         render(&mut m, 4500);
         m.play(play(Gun, 0.2, 1000));
         let x = render(&mut m, 20000);
-        assert!(x[500] > 0. && x[1000..].iter().all(|v| *v == 0.));
+        assert!(x[500] > 0. && x[5100] == 0.4 && x[9900] == 0.4);
         m.play(p);
         render(&mut m, 4000);
         m.stop(Gun, 8);
         assert!(render(&mut m, 20000).iter().all(|v| *v == 0.));
     }
     #[test]
-    fn overlapping_repeat_blends_tail() {
+    fn overlapping_repeat_sums_tail() {
         let mut m = Mixer::new(48000);
         let mut p = play(Gun, 0.5, 9600);
         Arc::get_mut(&mut p.clip).unwrap().frames[4000..].fill([-0.5; 2]);
@@ -372,14 +502,14 @@ mod tests {
         };
         m.play(p);
         let x = render(&mut m, 5200);
-        assert!(x[4799..].windows(2).all(|w| (w[1] - w[0]).abs() < 0.003));
-        assert_eq!(x[5199], 0.5)
+        assert_eq!(x[4799], -0.5);
+        assert!(x[4800..].iter().all(|v| *v == 0.))
     }
     #[test]
     fn limiter_and_resample_length() {
         for rate in [44100, 96000] {
             let mut m = Mixer::new(rate);
-            for g in [Kill, Voice, Cue, Preview] {
+            for g in [Kill, Voice, Bomb, Preview] {
                 m.play(play(g, -1., 4800))
             }
             let n = rate as usize / 10;
@@ -387,5 +517,53 @@ mod tests {
             assert!(x[..n].iter().all(|v| (-1.0..-0.8).contains(v)));
             assert_eq!(x[n], 0.);
         }
+    }
+
+    #[test]
+    fn five_shots_retire_oldest_and_switch_stops_all() {
+        let mut m = Mixer::new(48000);
+        for i in 1..=5 {
+            m.play(play(Gun, i as f32 * 0.02, 48000));
+            render(&mut m, 32);
+        }
+        assert!((render(&mut m, 1)[0] - 0.3).abs() < 1e-5);
+        m.play(play(Gun, 0.12, 48000));
+        let x = render(&mut m, 385);
+        assert!((x[0] - 0.3).abs() < 1e-5 && (x[384] - 0.4).abs() < 1e-5);
+        m.play(play(Switch, 0.1, 480));
+        assert_eq!(render(&mut m, 500)[499], 0.);
+        assert!(!m.active());
+    }
+    #[test]
+    fn cues_overlap_round_priority_and_fades() {
+        let mut m = Mixer::new(48000);
+        for g in [Assist, Bomb, Grenade, LowHealth] {
+            m.play(play(g, 0.1, 96000));
+        }
+        let mut high = play(Round, 0.2, 144000);
+        high.priority = 90;
+        m.play(high.clone());
+        let x = render(&mut m, 24001);
+        for (i, want) in [(0, 0.4), (12000, 0.5), (24000, 0.6)] {
+            assert!((x[i] - want).abs() < 1e-5);
+        }
+        m.play(play(Round, -0.2, 48000));
+        assert!((render(&mut m, 1)[0] - 0.6).abs() < 1e-5);
+        m.play(high);
+        let x = render(&mut m, 48001);
+        assert!((x[24000] - 0.7).abs() < 1e-5 && (x[48000] - 0.6).abs() < 1e-5);
+        m.stop_all();
+        let x = render(&mut m, 48001);
+        assert!((x[24000] - 0.1).abs() < 1e-5 && x[48000] == 0.);
+        assert!(!m.active());
+    }
+    #[test]
+    fn reload_end_fades_in_sixty_ms() {
+        let mut m = Mixer::new(48000);
+        m.play(play(Reload, 0.5, 48000));
+        render(&mut m, 1);
+        m.stop(Reload, 60);
+        let x = render(&mut m, 2881);
+        assert_eq!((x[0], x[1440], x[2880]), (0.5, 0.25, 0.));
     }
 }

@@ -1,6 +1,6 @@
 use crate::brain::Sound;
 use audio::{Audio, Clip, Clips, Ducker, Group, Play};
-use model::SoundKind as K;
+use model::{Cue, SoundKind as K};
 use std::{
     collections::HashMap,
     io,
@@ -9,6 +9,28 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+fn route(cue: Option<Cue>) -> (Group, u8) {
+    use Cue::*;
+    match cue {
+        Some(BombPlanted | BombExploded | BombDefused) => (Group::Bomb, 0),
+        Some(LowHealth) => (Group::LowHealth, 0),
+        Some(Assist) => (Group::Assist, 0),
+        Some(RoundStart) => (Group::Round, 55),
+        Some(RoundAction) => (Group::Round, 60),
+        Some(RoundWin | RoundLose) => (Group::Round, 88),
+        Some(Mvp) => (Group::Round, 90),
+        Some(MatchEnd) => (Group::Round, 92),
+        Some(MatchStart | Halftime) => (Group::Round, 70),
+        None => (Group::Preview, 0),
+    }
+}
+fn decode(clips: &Clips, s: &Sound) -> Option<Arc<Clip>> {
+    s.path
+        .iter()
+        .chain(&s.fallback)
+        .find_map(|path| clips.get(path).ok())
+}
 
 const LIMIT: usize = 128 * 1024 * 1024;
 pub struct Request {
@@ -74,7 +96,7 @@ impl Output {
                             let _ = cache.get(&path);
                         }
                         Some(Job::Play(r)) => {
-                            if let Ok(clip) = cache.get(r.sound.path.as_ref().unwrap()) {
+                            if let Some(clip) = decode(&cache, &r.sound) {
                                 // 消息排队时不把已淘汰的 PCM 留在预算外。
                                 let _ = tx.try_send(crate::Msg::Loaded(r, Arc::downgrade(&clip)));
                             }
@@ -155,7 +177,7 @@ impl Output {
     pub fn stop(&mut self, g: Group) {
         self.generation[g as usize] += 1;
         if let Some(a) = &self.device {
-            a.stop(g, 8)
+            a.stop(g, if g == Group::Reload { 60 } else { 8 })
         }
     }
     pub fn stop_preview(&mut self) {
@@ -196,6 +218,7 @@ impl Output {
                 delay_ms: 0,
                 repeat: Default::default(),
                 fade_in_ms: 0,
+                priority: 0,
             });
         }
         Ok(())
@@ -208,6 +231,7 @@ impl Output {
             // 补载成功后还要播这次切枪，不能把这次的请求也取消。
             if let Some(a) = &self.device {
                 a.stop(Group::Switch, 8);
+                a.stop(Group::Gun, 8);
                 a.stop(Group::Reload, 8)
             }
         }
@@ -225,16 +249,19 @@ impl Output {
             K::Reload => Group::Reload,
             K::Switch => Group::Switch,
             K::Death => Group::Death,
-            K::Cue | K::Grenade => Group::Cue,
+            K::Cue => route(s.cue).0,
+            K::Grenade => Group::Grenade,
             K::Flash => Group::Flash,
         };
-        self.generation[group as usize] += 1;
+        if group != Group::Gun {
+            self.generation[group as usize] += 1;
+        }
         for g in audio::INTERRUPTS[group as usize] {
             self.generation[*g as usize] += 1;
         }
         let clip = match &s.path {
             None => tone(),
-            Some(p) if preview => self.clips.get(p).map_err(|_| "decode_failed")?,
+            Some(_) if preview => decode(&self.clips, &s).ok_or("decode_failed")?,
             Some(p) => match self.clips.cached(p) {
                 Some(c) => c,
                 None => {
@@ -279,6 +306,7 @@ impl Output {
                 delay_ms: 0,
                 repeat: s.repeat,
                 fade_in_ms: 0,
+                priority: route(s.cue).1,
             });
             if let (Some(d), Some(duck)) = (&self.ducker, s.duck) {
                 d.shots(duck, if self.tracking { s.repeat.count } else { 0 })
@@ -351,6 +379,8 @@ mod tests {
         let mut out = Output::start(path.parent().unwrap(), true, tx);
         let sound = || Sound {
             kind: K::Switch,
+            cue: None,
+            fallback: vec![],
             style: String::new(),
             path: Some(path.clone()),
             gain: 1.,
@@ -380,5 +410,54 @@ mod tests {
         let cancelled = r();
         out.stop(Group::Switch);
         assert!(out.loaded(cancelled, clip, now).is_none());
+    }
+
+    #[test]
+    fn corrupt_selected_sound_falls_through() {
+        let base = std::env::temp_dir();
+        let dir = base.join(format!("fallback-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let bad = dir.join("bad.wav");
+        let good = dir.join("good.wav");
+        std::fs::write(&bad, b"RIFF").unwrap();
+        std::fs::write(&good, wav()).unwrap();
+        let clips = Clips::default();
+        for kind in [K::Kill, K::Voice] {
+            let s = Sound {
+                kind,
+                style: String::new(),
+                path: Some(bad.clone()),
+                fallback: vec![bad.clone(), good.clone()],
+                cue: None,
+                gain: 1.,
+                repeat: Default::default(),
+                duck: None,
+            };
+            assert_eq!(decode(&clips, &s).unwrap().pcm().len(), 4800);
+        }
+        assert_eq!(dir.parent(), Some(base.as_path()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn round_priority_and_separate_cue_routes() {
+        use Cue::*;
+        for (cue, priority) in [
+            (RoundStart, 55),
+            (RoundAction, 60),
+            (MatchStart, 70),
+            (Halftime, 70),
+            (RoundWin, 88),
+            (RoundLose, 88),
+            (Mvp, 90),
+            (MatchEnd, 92),
+        ] {
+            assert_eq!(route(Some(cue)), (Group::Round, priority));
+        }
+        for bomb in [BombPlanted, BombDefused, BombExploded] {
+            assert_eq!(route(Some(bomb)).0, Group::Bomb);
+        }
+        assert_eq!(route(Some(LowHealth)).0, Group::LowHealth);
+        assert_eq!(route(Some(Assist)).0, Group::Assist);
     }
 }

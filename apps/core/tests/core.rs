@@ -218,7 +218,7 @@ fn pipe_gsi_snapshots_and_crash_recovery() {
         1
     );
     assert_eq!(
-        f.raw(b"{\"cmd\":\"preview\",\"what\":{\"type\":\"screen\"}}\n")["err"],
+        f.raw(b"{\"cmd\":\"preview\",\"what\":{\"type\":\"screen\",\"streak\":5,\"headshot\":false}}\n")["err"],
         "画面这一块没能启动。把软件退出再打开；还不行就更新一下显卡驱动"
     );
     f.call(json!({"cmd":"preview","what":{"type":"test"}}));
@@ -363,7 +363,7 @@ fn invalid_cfg_debounce_and_bounded_history() {
         h["rev"] = f.set(&h);
     }
     let port = h["settings"]["general"]["gsiPort"].as_u64().unwrap();
-    for _ in 0..52 {
+    for _ in 0..80 {
         for kills in 0..5 {
             f.gsi(port, kills, 100);
         }

@@ -13,6 +13,7 @@ struct Entry {
 }
 #[derive(Default)]
 struct Cache {
+    bad: HashMap<PathBuf, (u64, std::time::SystemTime)>,
     entries: HashMap<PathBuf, Entry>,
     clock: u64,
     bytes: usize,
@@ -99,7 +100,26 @@ impl Clips {
         if let Some(v) = self.cache.lock().unwrap().hit(path) {
             return Ok(v);
         }
-        let (frames, rate) = crate::decode::read(path)?;
+        // 文件被换掉后允许重试。失败记录只在加载线程查询。
+        let stamp = std::fs::metadata(path)
+            .ok()
+            .and_then(|m| Some((m.len(), m.modified().ok()?)));
+        if let Some(key) = stamp {
+            if self.cache.lock().unwrap().bad.get(path) == Some(&key) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        }
+        let (frames, rate) = crate::decode::read(path).inspect_err(|e| {
+            if e.kind() == io::ErrorKind::InvalidData {
+                if let Some(key) = stamp {
+                    let mut cache = self.cache.lock().unwrap();
+                    if cache.bad.len() >= 4096 {
+                        cache.bad.clear();
+                    }
+                    cache.bad.insert(path.into(), key);
+                }
+            }
+        })?;
         let gain = normalize(&frames, rate);
         let clip = Arc::new(Clip {
             frames: frames.into_boxed_slice(),
@@ -170,5 +190,21 @@ mod tests {
         x.resize(48000, [0.; 2]);
         assert!((g - 2.).abs() < 0.001);
         assert_eq!(g, normalize(&x, 48000));
+    }
+
+    #[test]
+    fn remembers_corrupt_files_until_changed() {
+        let base = std::env::temp_dir();
+        let path = base.join(format!("bad-clip-{}.wav", std::process::id()));
+        let mut f = std::fs::File::create_new(&path).unwrap();
+        std::io::Write::write_all(&mut f, b"RIFF").unwrap();
+        drop(f);
+        let clips = Clips::default();
+        assert!(clips.get(&path).is_err());
+        assert!(clips.cache.lock().unwrap().bad.contains_key(&path));
+        std::fs::write(&path, include_bytes!("../tests/fixtures/tone.mp3")).unwrap();
+        assert!(clips.get(&path).is_ok());
+        assert_eq!(path.parent(), Some(base.as_path()));
+        std::fs::remove_file(path).unwrap();
     }
 }

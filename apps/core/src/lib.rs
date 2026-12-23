@@ -144,6 +144,7 @@ struct Core {
 fn config(s: &Settings) -> EngineConfig {
     EngineConfig {
         mode: s.general.mode,
+        follow: !s.general.mute_spectating,
         steam_id: s.general.steam_id.clone(),
     }
 }
@@ -556,6 +557,13 @@ impl Core {
     }
     fn events(&mut self, events: Vec<GameEvent>, now: u64) {
         for e in events {
+            if brain::followed(&e, self.engine.state()) {
+                let actions = self
+                    .brain
+                    .receive(&e, self.engine.state(), now, self.engine.stale());
+                let _ = self.actions(actions, &words::event(&e), now);
+                continue;
+            }
             if matches!(e, GameEvent::Connected { .. }) {
                 self.game.probe(&self.bus, &self.brain.s)
             }
@@ -596,7 +604,9 @@ impl Core {
                 self.extras.new_match();
             }
             self.hud.event(now, &e, self.engine.state());
-            let actions = self.brain.event(&e, self.engine.state(), now);
+            let actions = self
+                .brain
+                .receive(&e, self.engine.state(), now, self.engine.stale());
             let _ = self.actions(actions, &words::event(&e), now);
         }
         self.states();
@@ -670,7 +680,10 @@ impl Core {
         if old.cues != s.cues {
             self.brain.low_at = self.engine.state().alive.then_some(now)
         }
-        if old.general.mode != s.general.mode || old.general.steam_id != s.general.steam_id {
+        if old.general.mute_spectating != s.general.mute_spectating
+            || old.general.mode != s.general.mode
+            || old.general.steam_id != s.general.steam_id
+        {
             self.engine.configure(config(&s))
         }
         if old.gun_sound != s.gun_sound
@@ -900,13 +913,13 @@ impl Core {
             | Call::OpenFolder { .. }
             | Call::ReadSongs { .. } => unreachable!(),
             Call::MakeStyle { .. }
+            | Call::FlashFile { .. }
             | Call::EditIcon { .. }
             | Call::IconInfo { .. }
             | Call::ExportStyle { .. }
             | Call::OpenStyle { .. }
             | Call::OpenAim { .. }
             | Call::Rescan
-            | Call::OpenLink { .. }
             | Call::RenameSnapshot { .. }
             | Call::UpdateSnapshot { .. } => Err("还没做好".into()),
             Call::StopFetch => {
@@ -1195,6 +1208,9 @@ impl Core {
             self.engine.tick(now, &mut events);
             self.events(events, now);
         }
+        if let Some((a, label)) = self.brain.win_due(now) {
+            let _ = self.actions(vec![a], &label, now);
+        }
         if due(self.brain.low_at, now) {
             if let Some(a) = self.brain.low(self.engine.state(), now) {
                 let _ = self.actions(vec![a], "残血", now);
@@ -1242,6 +1258,7 @@ impl Core {
         [
             self.engine.next_tick(),
             self.brain.low_at,
+            self.brain.win_at,
             self.swing,
             self.hud.next_tick(),
             self.game.hud_at,

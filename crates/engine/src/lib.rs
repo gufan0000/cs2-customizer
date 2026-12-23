@@ -10,6 +10,7 @@ use serde_json::Value;
 
 #[derive(Default, Clone)]
 pub struct EngineConfig {
+    pub follow: bool,
     pub mode: GameMode,
     pub steam_id: Option<String>,
 }
@@ -21,8 +22,19 @@ struct Bomb {
 }
 
 #[derive(Default)]
+struct Observer {
+    target: String,
+    arms: Arms,
+    score: Score,
+    alive: Option<bool>,
+}
+
+#[derive(Default)]
 pub struct Engine {
     cfg: EngineConfig,
+    observer: Observer,
+    seen_stats: bool,
+    stale: bool,
     provider: Option<String>,
     owner: Option<String>,
     disconnect: Option<Millis>,
@@ -87,6 +99,9 @@ impl Engine {
     }
     /// Both life and round streaks are maintained even while the other mode is active.
     pub fn configure(&mut self, cfg: EngineConfig) {
+        if !cfg.follow {
+            self.observer = Observer::default();
+        }
         self.cfg = cfg;
         self.game.streak = self.score.streak(self.dm());
     }
@@ -100,18 +115,31 @@ impl Engine {
         self.provider.as_deref()
     }
 
+    pub fn stale(&self) -> bool {
+        self.stale
+    }
+
     pub fn next_tick(&self) -> Option<Millis> {
-        [self.disconnect, self.arms.deadline(), self.score.deadline()]
-            .into_iter()
-            .flatten()
-            .min()
+        [
+            self.disconnect,
+            self.arms.deadline(),
+            self.score.deadline(),
+            self.observer.score.deadline(),
+            self.observer.arms.deadline(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     pub fn tick(&mut self, now: Millis, out: &mut Vec<Event>) {
+        self.stale = false;
         self.advance(now, now, out);
     }
 
     fn advance(&mut self, at: Millis, now: Millis, out: &mut Vec<Event>) {
+        self.observer.arms.tick(at, now, out);
+        self.observer.score.tick(at, self.dm(), out);
         self.arms.tick(at, now, out);
         self.score.tick(at, self.dm(), out);
         self.game.streak = self.score.streak(self.dm());
@@ -149,6 +177,8 @@ impl Engine {
     fn reset_round(&mut self, at: Millis, out: &mut Vec<Event>) {
         self.score.flush(self.dm(), out);
         self.score.reset(at);
+        self.observer.arms.clear(out);
+        self.observer = Observer::default();
         self.game.streak = 0;
         self.winner = None;
         self.decided = false;
@@ -164,6 +194,45 @@ impl Engine {
         if !d.is_object() {
             return;
         }
+        let start = out.len();
+        self.process(received, now, d, out);
+        self.stale = !fresh(received, now);
+        if self.stale {
+            let mut i = 0;
+            out.retain(|e| {
+                i += 1;
+                i <= start
+                    || !matches!(
+                        e,
+                        Event::Kill { .. } | Event::Cue { .. } | Event::WeaponSwitched { .. }
+                    )
+            });
+        }
+    }
+    fn process(&mut self, received: Millis, now: Millis, d: &Value, out: &mut Vec<Event>) {
+        let p = &d["player"];
+        let target = id(&p["steamid"]);
+        let own = id(&d["provider"]["steamid"]).or_else(|| {
+            self.cfg
+                .steam_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
+        let mine = p.is_object() && (own.is_none() || target.is_none() || target == own);
+        // 切换视角时，旧目标的到期事件不能算到新目标身上。
+        if p.is_object() && self.game.spectating && (mine || target != Some(&self.observer.target))
+        {
+            self.observer.arms.clear(out);
+            self.observer = Observer::default();
+        }
+        if p.is_object() && !mine && !self.game.spectating {
+            self.arms.cancel_switch();
+        }
+        if p.is_object() && p["activity"] != "playing" {
+            self.arms.cancel_switch();
+            self.observer.arms.cancel_switch();
+        }
         self.advance(received, now, out);
         if !self.game.connected {
             self.game.connected = true;
@@ -176,7 +245,6 @@ impl Engine {
                 self.provider = Some(s.into());
             }
         }
-        let p = &d["player"];
         let map = &d["map"];
         if !map.is_object()
             && (!p.is_object() || p["activity"] == "menu" || self.game.map.is_some())
@@ -190,11 +258,9 @@ impl Engine {
         }
         let restart = self.update_match(d, out);
         let round = number(&map["round"]);
-        let target = id(&p["steamid"]);
-        let mine = target.is_some() && target == self.owner.as_deref();
         let was_watching = self.game.spectating;
-        let watching = !mine;
-        if target.is_some() && was_watching != watching {
+        let watching = if p.is_object() { !mine } else { was_watching };
+        if was_watching != watching {
             self.game.spectating = watching;
             self.arms.clear(out);
             self.set_flash(0, out);
@@ -214,8 +280,11 @@ impl Engine {
             || (next == Phase::Freeze && old != next)
             || (round.is_some_and(|r| r != self.game.round)
                 && !matches!(next, Phase::Over | Phase::GameOver));
-        let fell =
-            mine && self.score.fell(p) && self.score.waiting.is_none() && !(self.dm() && respawn);
+        let fell = mine
+            && number(&p["state"]["round_kills"]) == Some(0)
+            && self.score.fell(p)
+            && self.score.waiting.is_none()
+            && !(self.dm() && respawn);
         let reset = (!first && boundary) || fell || restart;
         if reset {
             self.reset_round(received, out);
@@ -241,23 +310,68 @@ impl Engine {
         if self.participated {
             self.stats(d, mine, !first && !warm_end, out);
         }
+        self.seen_stats |=
+            (mine || self.cfg.follow) && number(&p["match_stats"]["kills"]).is_some();
+        let rule = score::Rule {
+            dm: self.dm(),
+            fresh: fresh(received, now) && !(mine && was_watching),
+            no_stats: mine && !self.seen_stats,
+            phase: id(&d["round"]["phase"])
+                .or_else(|| id(&map["phase"]))
+                .unwrap_or(""),
+        };
         if mine {
             // The first frame of a round can still carry the previous flash flag.
-            if !reset && number(&p["state"]["health"]).unwrap_or(self.game.health) > 0 {
-                if let Some(amount) = number(&p["state"]["flashed"]) {
-                    if amount == 0 || fresh(received, now) {
-                        self.set_flash(amount.min(255), out);
-                    }
+            if !reset
+                && number(&p["state"]["health"]).unwrap_or(self.game.health) > 0
+                && p["state"].as_object().is_some_and(|s| !s.is_empty())
+            {
+                let amount = number(&p["state"]["flashed"]).unwrap_or(0);
+                if amount == 0 || fresh(received, now) {
+                    self.set_flash(amount.min(255), out);
                 }
             }
             self.player(
                 p,
                 received,
                 now,
-                reset || old != next || was_watching,
-                respawn,
+                (reset || old != next || was_watching, respawn),
+                rule,
                 out,
             );
+        }
+        if watching && self.cfg.follow {
+            if let Some(target) = target {
+                let o = &mut self.observer;
+                let changed = o.target != target;
+                if changed {
+                    o.target = target.into();
+                }
+                let alive = number(&p["state"]["health"])
+                    .map(|n| n > 0)
+                    .or(o.alive)
+                    .unwrap_or(true);
+                let respawn = o.alive == Some(false) && alive;
+                if o.alive.replace(alive) == Some(true) && !alive {
+                    out.push(Event::Death);
+                }
+                let fired = o.arms.observe(
+                    p,
+                    received,
+                    now,
+                    alive,
+                    changed || respawn || old != next,
+                    out,
+                );
+                if let Some(mut delta) = o.score.observe(p, respawn, rule) {
+                    delta.weapon = o.arms.attribution(received, delta.headshot);
+                    o.score
+                        .award(delta, received, fired, &self.bomb, rule.dm, out);
+                }
+                if !alive {
+                    o.arms.clear(out);
+                }
+            }
         }
         if let Some(w) = team(&d["round"]["win_team"]) {
             self.winner = Some(w);
@@ -321,9 +435,10 @@ impl Engine {
     }
 
     fn update_bomb(&mut self, d: &Value, at: Millis, out: &mut Vec<Event>) {
-        let Some(raw) = id(&d["round"]["bomb"])
-            .or_else(|| id(&d["bomb"]["state"]))
+        let Some(raw) = id(&d["bomb"]["state"])
             .or_else(|| id(&d["bomb"]))
+            .or_else(|| (d["map"]["phase"] == "planted").then_some("planted"))
+            .or_else(|| id(&d["round"]["bomb"]))
         else {
             return;
         };
@@ -344,15 +459,14 @@ impl Engine {
         if state == "exploded" {
             self.bomb.exploded = Some(at);
             self.score.discard_pending();
+            self.observer.score.discard_pending();
         }
         cue(out, event);
     }
 
     fn stats(&mut self, d: &Value, mine: bool, can_swap: bool, out: &mut Vec<Event>) {
-        let Some(sid) = self.owner.as_deref() else {
-            return;
-        };
         let all = d["allplayers"].as_object().and_then(|a| {
+            let sid = self.owner.as_deref()?;
             a.get(sid)
                 .or_else(|| a.values().find(|p| id(&p["steamid"]) == Some(sid)))
         });
@@ -393,8 +507,8 @@ impl Engine {
         p: &Value,
         at: Millis,
         now: Millis,
-        quiet: bool,
-        respawn: bool,
+        (quiet, respawn): (bool, bool),
+        rule: score::Rule,
         out: &mut Vec<Event>,
     ) {
         let s = &p["state"];
@@ -427,21 +541,16 @@ impl Engine {
         if !self.game.alive {
             self.set_flash(0, out);
         }
-        let fired = self.arms.observe(
-            &p["weapons"],
-            at,
-            now,
-            self.game.alive,
-            quiet || respawn,
-            out,
-        );
+        let fired = self
+            .arms
+            .observe(p, at, now, self.game.alive, quiet || respawn, out);
         let held = self.arms.held();
         if self.game.weapon.as_deref() != held.map(|w| w.id) {
             self.game.weapon = held.map(|w| w.id.into());
             self.game.weapon_class = held.map(|w| w.class);
         }
         let dm = self.dm();
-        if let Some(mut delta) = self.score.observe(p, respawn) {
+        if let Some(mut delta) = self.score.observe(p, respawn, rule) {
             delta.weapon = self.arms.attribution(at, delta.headshot);
             self.score.award(delta, at, fired, &self.bomb, dm, out);
         }

@@ -24,7 +24,7 @@ pub struct Clip {
 
 impl Clip {
     pub fn silence(rate: u32, frames: usize) -> Arc<Self> {
-        assert!(rate > 0 && frames > 0 && frames <= rate as usize * 60);
+        assert!(rate > 0 && frames > 0 && frames <= rate as usize * 180);
         Arc::new(Self {
             frames: vec![[0.; 2]; frames].into_boxed_slice(),
             rate,

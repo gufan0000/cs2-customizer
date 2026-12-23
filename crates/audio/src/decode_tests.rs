@@ -101,9 +101,9 @@ fn renamed_id3_mp3_gapless_and_corrupt_frame() {
 }
 #[test]
 fn duration_limit_and_errors() {
-    let limit = Temp::new("ok.wav", &wav(8, false, 480000));
-    assert_eq!(read(&limit.0).unwrap().0.len(), 480000);
-    let long = Temp::new("long.wav", &wav(8, false, 480001));
+    let limit = Temp::new("ok.wav", &wav(8, false, 1440000));
+    assert_eq!(read(&limit.0).unwrap().0.len(), 1440000);
+    let long = Temp::new("long.wav", &wav(8, false, 1440001));
     let junk = Temp::new("junk.wav", b"RIFF");
     for p in [&long.0, &junk.0] {
         assert_eq!(read(p).unwrap_err().kind(), ErrorKind::InvalidData)

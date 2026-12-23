@@ -20,6 +20,8 @@ pub enum Action {
 #[derive(Debug)]
 pub struct Sound {
     pub kind: K,
+    pub cue: Option<Cue>,
+    pub fallback: Vec<PathBuf>,
     pub style: String,
     pub path: Option<PathBuf>,
     pub gain: f32,
@@ -90,16 +92,20 @@ impl<'a> Target<'a> {
             K::Gun => pick!(gun_sound),
             K::Switch => pick!(switch_sound),
             K::Reload => pick!(reload_sound),
-            K::Death => (s.cues.on, s.cues.death.as_deref(), v.death),
+            K::Death => (
+                enabled(s, CueGroup::Death),
+                s.cues.death.as_deref(),
+                v.death,
+            ),
             K::Grenade => (
-                s.cues.on,
+                enabled(s, CueGroup::Grenade),
                 self.weapon
                     .and_then(|w| s.cues.grenades.get(w))
                     .map(String::as_str),
                 v.cues,
             ),
             K::Cue => (
-                s.cues.on,
+                self.cue.is_some_and(|c| enabled(s, group(c))),
                 self.cue
                     .and_then(|c| s.cues.styles.get(&c))
                     .map(String::as_str),
@@ -114,6 +120,18 @@ impl<'a> Target<'a> {
     }
 }
 
+fn enabled(s: &Settings, g: CueGroup) -> bool {
+    s.cues.on && !s.cues.off.contains(&g)
+}
+fn group(c: Cue) -> CueGroup {
+    match c {
+        Cue::LowHealth => CueGroup::LowHealth,
+        Cue::BombPlanted | Cue::BombDefused | Cue::BombExploded => CueGroup::Bomb,
+        Cue::MatchStart | Cue::Halftime | Cue::MatchEnd => CueGroup::Match,
+        _ => CueGroup::Round,
+    }
+}
+
 pub struct Brain {
     pub s: Settings,
     pub lib: library::Library,
@@ -121,6 +139,10 @@ pub struct Brain {
     seed: u64,
     flashes: u32,
     map: String,
+    low_played: bool,
+    pub win_at: Option<u64>,
+    resolved: bool,
+    last_gun: Option<String>,
     pub low_at: Option<u64>,
 }
 impl Brain {
@@ -133,6 +155,10 @@ impl Brain {
             map: String::new(),
             flashes: 0,
             low_at: None,
+            low_played: false,
+            win_at: None,
+            resolved: false,
+            last_gun: None,
         }
     }
     pub fn kit(&self, mut kit: Settings) -> Settings {
@@ -332,9 +358,28 @@ impl Brain {
                 .resolve(&want, if i == u32::MAX { i - 1 } else { i + 1 })
                 .unwrap_or(path);
         }
+        let mut fallback = Vec::new();
+        if matches!(k, K::Kill | K::Voice) {
+            for level in [t.streak.min(5), 1] {
+                for hs in [t.headshot, false] {
+                    let generic = Target {
+                        streak: level,
+                        headshot: hs,
+                        ..Default::default()
+                    };
+                    if let Some(candidate) = self.resolve(k, generic, "default") {
+                        if candidate != path && !fallback.contains(&candidate) {
+                            fallback.push(candidate);
+                        }
+                    }
+                }
+            }
+        }
         self.last.insert(k, path.to_owned());
         Action::Play(Sound {
             kind: k,
+            cue: t.cue,
+            fallback,
             style: style.to_owned(),
             path: Some(path.to_owned()),
             gain,
@@ -356,7 +401,28 @@ impl Brain {
             cue: None,
         };
         [K::Kill, K::Voice]
-            .map(|k| self.sound(k, t, preview, None))
+            .map(|k| {
+                let per = if k == K::Kill {
+                    &self.s.kill_sound.per_weapon
+                } else {
+                    &self.s.kill_voice.per_weapon
+                };
+                let gun = match weapon {
+                    Some(w @ ("knife" | "taser")) if !preview && !per.contains_key(w) => {
+                        self.last_gun.clone()
+                    }
+                    _ => None,
+                };
+                self.sound(
+                    k,
+                    Target {
+                        weapon: gun.as_deref().or(weapon),
+                        ..t
+                    },
+                    preview,
+                    None,
+                )
+            })
             .into()
     }
     pub fn preview(&mut self, p: Preview) -> Vec<Action> {
@@ -390,11 +456,15 @@ impl Brain {
                 true,
                 Some(&style),
             ),
-            Preview::Screen { .. } | Preview::Flash { .. } | Preview::Hint | Preview::Aim => {
-                return vec![]
-            }
+            Preview::Screen { .. }
+            | Preview::Flash { .. }
+            | Preview::Hint
+            | Preview::Aim
+            | Preview::File { .. } => return vec![],
             Preview::Test => Action::Play(Sound {
                 kind: K::Cue,
+                cue: None,
+                fallback: vec![],
                 style: "测试音".into(),
                 path: None,
                 gain: 0.35,
@@ -406,10 +476,15 @@ impl Brain {
     pub fn low(&mut self, st: &GameState, now: u64) -> Option<Action> {
         if !st.alive
             || st.health == 0
-            || st.health >= self.s.cues.low_health_below
+            || st.health > self.s.cues.low_health_below
             || st.spectating
             || !st.connected
         {
+            self.low_at = None;
+            self.low_played = false;
+            return None;
+        }
+        if self.low_played && self.s.cues.low_health_every_ms == 0 {
             self.low_at = None;
             return None;
         }
@@ -426,12 +501,70 @@ impl Brain {
             None,
         );
         let interval = self.s.cues.low_health_every_ms;
-        // Zero cooldown permits a new health event immediately, never a busy timer.
+        self.low_played = matches!(a, Action::Play(_));
         self.low_at =
             (interval > 0 && matches!(a, Action::Play(_))).then_some(now + u64::from(interval));
         Some(a)
     }
-    pub fn event(&mut self, e: &E, st: &GameState, now: u64) -> Vec<Action> {
+    pub fn win_due(&mut self, now: u64) -> Option<(Action, String)> {
+        Some((
+            self.victory(now)?,
+            crate::words::event(&E::Cue { cue: Cue::RoundWin }),
+        ))
+    }
+    fn victory(&mut self, now: u64) -> Option<Action> {
+        if self.win_at.is_none_or(|t| now < t) {
+            return None;
+        }
+        self.win_at = None;
+        self.resolved = true;
+        Some(self.sound(
+            K::Cue,
+            Target {
+                cue: Some(Cue::RoundWin),
+                ..Default::default()
+            },
+            false,
+            None,
+        ))
+    }
+    #[cfg(test)]
+    fn event(&mut self, e: &E, st: &GameState, now: u64) -> Vec<Action> {
+        self.receive(e, st, now, false)
+    }
+    pub fn receive(&mut self, e: &E, st: &GameState, now: u64, stale: bool) -> Vec<Action> {
+        if matches!(
+            e,
+            E::RoundReset | E::MatchReset { .. } | E::Connected { on: false }
+        ) {
+            self.win_at = None;
+            self.resolved = false;
+            self.last_gun = None;
+        }
+        if matches!(e, E::Spectating { .. }) {
+            self.last_gun = None;
+        }
+        if matches!(
+            e,
+            E::Death
+                | E::Respawn
+                | E::Connected { on: false }
+                | E::MatchReset { .. }
+                | E::RoundReset
+        ) {
+            self.low_played = false;
+        }
+        if !st.spectating {
+            if let Some(w) = st
+                .weapon
+                .as_deref()
+                .filter(|w| *w != "taser" && Weapon::by_id(w).is_some_and(Weapon::is_gun))
+            {
+                if self.last_gun.as_deref() != Some(w) {
+                    self.last_gun = Some(w.to_owned());
+                }
+            }
+        }
         let mut out = vec![];
         match e {
             E::MatchReset { map } => {
@@ -451,20 +584,56 @@ impl Brain {
             | E::Respawn
             | E::Connected { on: false }
             | E::Spectating { on: true } => self.low_at = None,
-            E::ReloadEnded { finished: false } => out.push(Action::Stop(Group::Reload)),
+            E::ReloadEnded { .. } => out.push(Action::Stop(Group::Reload)),
             _ => {}
         }
         if st.spectating
             && self.s.general.mute_spectating
-            && !(st.team.is_some()
-                && matches!(e,E::Cue{cue} if !matches!(cue,Cue::Assist|Cue::LowHealth)))
+            && !matches!(e, E::Cue { cue: Cue::Assist } | E::Flashed { amount: 0 })
+            && !(st.team.is_some() && matches!(e,E::Cue{cue} if *cue!=Cue::LowHealth))
         {
             if let Some(k) = kind(e) {
                 out.push(Action::Skip(k, "spectating"))
             }
             return out;
         }
-        out.push(Action::Dispatch(e.clone()));
+        if !followed(e, st) {
+            out.push(Action::Dispatch(e.clone()));
+        }
+        // 中途接入时，首包还没有血量变化事件。
+        let initial_low = matches!(e, E::MatchReset { .. })
+            && st.alive
+            && st.health <= self.s.cues.low_health_below;
+        if stale && (initial_low || matches!(e, E::HealthChanged { .. })) {
+            self.low_at = None;
+            self.low_played = st.alive && st.health <= self.s.cues.low_health_below;
+            return out;
+        }
+        if let E::Cue {
+            cue: Cue::RoundWin | Cue::Mvp,
+        } = e
+        {
+            if let Some(win) = self.victory(now) {
+                out.push(win);
+            }
+            if self.resolved {
+                return out;
+            }
+            if enabled(&self.s, CueGroup::Round) {
+                if matches!(e, E::Cue { cue: Cue::RoundWin })
+                    && self.s.cues.styles.contains_key(&Cue::Mvp)
+                {
+                    self.win_at.get_or_insert(now.saturating_add(1200));
+                    return out;
+                }
+                if matches!(e, E::Cue { cue: Cue::RoundWin })
+                    || self.s.cues.styles.contains_key(&Cue::Mvp)
+                {
+                    self.win_at = None;
+                    self.resolved = true;
+                }
+            }
+        }
         let mut t = Target::default();
         match e {
             E::Kill {
@@ -496,16 +665,17 @@ impl Brain {
             }
             E::Death => {
                 let cues = &self.s.cues;
-                if cues.on && cues.death_duck && !st.spectating {
+                if enabled(&self.s, CueGroup::Death) && cues.death_duck && !st.spectating {
                     out.push(Action::Duck(Duck::death(
                         &self.s.gun_sound,
                         cues.death.is_some(),
                     )));
                 }
-                if cues.on && cues.death.is_some() {
+                if cues.death.is_some() || !enabled(&self.s, CueGroup::Death) {
                     out.push(self.sound(K::Death, t, false, None));
                 }
             }
+            E::MatchReset { .. } if initial_low => out.extend(self.low(st, now)),
             E::HealthChanged { .. } => out.extend(self.low(st, now)),
             E::Flashed { amount: 0 } => {
                 if self.s.flash.sound_stop {
@@ -524,7 +694,11 @@ impl Brain {
                     }
                     let action = self.sound(k, t, false, None);
                     if k == K::Switch && !matches!(action, Action::Play(_)) {
-                        out.extend([Action::Stop(Group::Switch), Action::Stop(Group::Reload)]);
+                        out.extend([
+                            Action::Stop(Group::Switch),
+                            Action::Stop(Group::Reload),
+                            Action::Stop(Group::Gun),
+                        ]);
                     }
                     out.push(action)
                 }
@@ -532,6 +706,19 @@ impl Brain {
         }
         out
     }
+}
+pub fn followed(e: &E, st: &GameState) -> bool {
+    st.spectating
+        && matches!(
+            e,
+            E::Kill { .. }
+                | E::Death
+                | E::Shot { .. }
+                | E::WeaponSwitched { .. }
+                | E::ReloadStarted { .. }
+                | E::ReloadEnded { .. }
+                | E::GrenadeThrown { .. }
+        )
 }
 fn kind(e: &E) -> Option<K> {
     Some(match e {

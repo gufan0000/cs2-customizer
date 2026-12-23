@@ -117,7 +117,18 @@ pub fn why(code: &str) -> &'static str {
 pub fn style(e: &library::StyleError) -> String {
     use library::StyleError as X;
     match e {
-        X::BuiltIn => "这一套是软件自带的，不能改名也不能删".into(),
+        X::BuiltIn => "这一套是软件自带的，不能改也不能删。起个新名字另做一套就行".into(),
+        X::Empty => "一个声音都没加，先加一个".into(),
+        X::BadWeapon => "这一类要选好给哪把枪用".into(),
+        X::BadSlot => "有几个文件放在了同一个位置，或者没选位置。改一下再试".into(),
+        X::BadAudio(p) => format!(
+            "「{}」放不了，可能坏了，或者不是 mp3、wav、ogg",
+            p.file_name().unwrap_or_default().to_string_lossy()
+        ),
+        X::BadIcon => {
+            "这个文件做不成图标。换一个图片、动图或短视频；拼好的大图要选对横竖几格".into()
+        }
+        X::TooLarge => "文件太大了，单个不能超过 100 MB".into(),
         X::Missing => "找不到这一套，可能已经删掉了".into(),
         X::Exists => "已经有一套叫这个名字了，换一个".into(),
         X::BadName => "这个名字用不了。别用 \\ / : * ? \" < > | 这些符号".into(),

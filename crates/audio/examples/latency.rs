@@ -27,6 +27,7 @@ fn main() {
         delay_ms: 0,
         repeat: Repeat::default(),
         fade_in_ms: 0,
+        priority: 0,
     };
     let wait = |condition: &dyn Fn(&audio::AudioStatus) -> bool| {
         let t = Instant::now();

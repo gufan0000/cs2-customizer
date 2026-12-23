@@ -230,9 +230,9 @@ fn events_hud_and_playlists() {
     }));
     assert!(r.notes.is_empty(), "{:?}", r.notes);
     assert_eq!(s.cues.styles[&Cue::MatchEnd], "a");
-    assert_eq!(s.cues.styles.len(), 2);
+    assert_eq!(s.cues.styles.len(), 3);
     assert_eq!(s.cues.grenades["smokegrenade"], "s");
-    assert_eq!(s.cues.low_health_every_ms, 1750);
+    assert_eq!(s.cues.low_health_every_ms, 0);
     assert_eq!(s.hud.keys["1"], 5);
     assert_eq!(s.hud.rules[1].color, 2);
     assert_eq!(s.hud.rules[1].flash_ms, 180);
@@ -296,4 +296,26 @@ fn death_duck_without_audio() {
     let (s, _) = import_legacy(&json!({"death_sound_enabled":true,"death_sound_style":"0"}));
     assert!(s.cues.on && s.cues.death_duck && s.cues.death.is_none());
     assert!(!Settings::default().cues.death_duck);
+}
+
+#[test]
+fn disabled_groups_keep_selection_and_linear_gain() {
+    use model::CueGroup as G;
+    let (s, _) = import_legacy(
+        &json!({"volume":0.6,"category_volumes":{"kill_sound":0.4,"special_sound":0.3},"c4_sound_enabled":true,"round_win_style":"W","death_sound_style":"D"}),
+    );
+    assert_eq!(
+        s.cues.off,
+        [G::Death, G::LowHealth, G::Round, G::Match, G::Grenade]
+    );
+    assert_eq!(s.cues.death.as_deref(), Some("D"));
+    assert_eq!(s.cues.styles[&Cue::RoundWin], "W");
+    assert!(((s.volume.master * s.volume.kill_sound).powf(1.6) - 0.24).abs() < 1e-6);
+    assert!(((s.volume.master * s.volume.cues).powf(1.6) - 0.18).abs() < 1e-6);
+    let (s, _) =
+        import_legacy(&json!({"volume":0.5,"round_sound_enabled":true,"round_sound_volume":0.2}));
+    assert!(((s.volume.master * s.volume.cues).powf(1.6) - 0.2).abs() < 1e-6);
+    let (s, _) = import_legacy(&json!({"round_win_style":"W"}));
+    assert!(!s.cues.on && s.cues.off.is_empty());
+    assert_eq!(s.cues.styles[&Cue::RoundWin], "W");
 }

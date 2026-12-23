@@ -43,6 +43,10 @@ pub enum Call {
         style: String,
         name: String,
     },
+    /// 一套闪光图里的第一张在哪，做缩略图用。回 `String` 路径
+    FlashFile {
+        name: String,
+    },
     /// 整份替换。界面自己算好新的一份发过来；`base` 对不上核心现在的版本号就拒绝，界面重取再改
     SetSettings {
         base: u32,
@@ -96,10 +100,6 @@ pub enum Call {
     },
     /// 重新看一遍素材文件夹，有变化才推 `LibraryChanged`
     Rescan,
-    /// 打开 `Hello.links` 里的一个网址
-    OpenLink {
-        id: String,
-    },
     /// 回 `Vec<Snapshot>`，新的在前
     Snapshots,
     RenameSnapshot {
@@ -348,6 +348,10 @@ pub enum Preview {
     Hint,
     /// 随便拿一张装好的瞄点图放几秒，看看大小和位置
     Aim,
+    /// 听一听电脑里的一个音频，还没装进来的也行
+    File {
+        path: String,
+    },
 }
 
 /// 拼一套声音要的东西

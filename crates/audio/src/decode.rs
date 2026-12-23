@@ -74,7 +74,7 @@ fn decode(file: File) -> io::Result<(Vec<[f32; 2]>, u32)> {
         if !(1000..=384000).contains(&spec.rate)
             || !(1..=32).contains(&ch)
             || (rate != 0 && rate != spec.rate)
-            || frames.len() + decoded.frames() > spec.rate as usize * 60
+            || frames.len() + decoded.frames() > spec.rate as usize * 180
         {
             return Err(io::ErrorKind::InvalidData.into());
         }

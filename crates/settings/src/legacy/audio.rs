@@ -115,61 +115,71 @@ pub(super) fn convert(r: &mut Reader, s: &mut Settings) {
     c.death_duck = death;
     c.on = death || grenade || round || bomb || health;
     c.low_health_below = r.get("health_warning_threshold", 20);
-    c.low_health_every_ms = r.seconds("health_warning_cooldown", 5000);
+    // 旧冷却只限制再次越线，不会在低血量期间循环。
+    let _ = r.value("health_warning_cooldown");
+    c.low_health_every_ms = 0;
+    use model::CueGroup as G;
+    c.off = [
+        (G::Death, death),
+        (G::LowHealth, health),
+        (G::Round, round),
+        (G::Bomb, bomb),
+        (G::Match, round),
+        (G::Grenade, grenade),
+    ]
+    .into_iter()
+    .filter_map(|(group, on)| (c.on && !on).then_some(group))
+    .collect();
     let name = r.value("death_sound_style");
-    if death || !c.on {
-        c.death = style(r, name);
-    }
+    c.death = style(r, name);
     let grenades = r.obj("grenade_sound_styles");
-    if grenade || !c.on {
-        for w in WEAPONS.iter().filter(|w| w.class == WeaponClass::Grenade) {
-            let v = if w.id == "smokegrenade" && grenades.get("smoke").is_some() {
-                &grenades["smoke"]
-            } else {
-                &grenades[w.id]
-            };
-            if let Some(name) = style(r, v) {
-                c.grenades.insert(w.id.into(), name);
-            }
+
+    for w in WEAPONS.iter().filter(|w| w.class == WeaponClass::Grenade) {
+        let v = if w.id == "smokegrenade" && grenades.get("smoke").is_some() {
+            &grenades["smoke"]
+        } else {
+            &grenades[w.id]
+        };
+        if let Some(name) = style(r, v) {
+            c.grenades.insert(w.id.into(), name);
         }
     }
     use Cue::*;
-    for (enabled, key, cue) in [
-        (round, "round_start_style", RoundStart),
-        (round, "round_action_style", RoundAction),
-        (round, "round_win_style", RoundWin),
-        (round, "round_lose_style", RoundLose),
-        (round, "round_mvp_style", Mvp),
-        (round, "round_match_start_style", MatchStart),
-        (round, "round_match_end_style", MatchEnd),
-        (round, "round_halftime_style", Halftime),
-        (round, "round_assist_style", Assist),
-        (bomb, "c4_sound_style", BombPlanted),
-        (bomb, "c4_defused_style", BombDefused),
-        (bomb, "c4_exploded_style", BombExploded),
-        (health, "health_warning_style", LowHealth),
+    for (key, cue) in [
+        ("round_start_style", RoundStart),
+        ("round_action_style", RoundAction),
+        ("round_win_style", RoundWin),
+        ("round_lose_style", RoundLose),
+        ("round_mvp_style", Mvp),
+        ("round_match_start_style", MatchStart),
+        ("round_match_end_style", MatchEnd),
+        ("round_halftime_style", Halftime),
+        ("round_assist_style", Assist),
+        ("c4_sound_style", BombPlanted),
+        ("c4_defused_style", BombDefused),
+        ("c4_exploded_style", BombExploded),
+        ("health_warning_style", LowHealth),
     ] {
         let v = r.value(key);
-        if enabled || !c.on {
-            if let Some(name) = style(r, v) {
-                c.styles.insert(cue, name);
-            }
+        if let Some(name) = style(r, v) {
+            c.styles.insert(cue, name);
         }
     }
     let v = &mut s.volume;
-    v.master = r.get("volume", 1.);
+    let slider = |v: f32| v.powf(1. / 1.6);
+    v.master = slider(r.get("volume", 1.));
     v.normalize = r.get("audio_loudness_normalize_enabled", false);
     let cat = r.obj("category_volumes");
-    v.kill_sound = r.field(cat, "kill_sound", 1.);
-    v.kill_voice = r.field(cat, "kill_voice", 1.);
-    v.switch_sound = r.field(cat, "switch_weapon", 1.);
-    v.reload_sound = r.field(cat, "reload_sound", 1.);
-    v.death = r.field(cat, "death_sound", 1.);
-    v.gun_sound = r.field(cat, "gun_sound", 1.);
-    v.cues = r.field(cat, "special_sound", 1.);
+    v.kill_sound = slider(r.field(cat, "kill_sound", 1.));
+    v.kill_voice = slider(r.field(cat, "kill_voice", 1.));
+    v.switch_sound = slider(r.field(cat, "switch_weapon", 1.));
+    v.reload_sound = slider(r.field(cat, "reload_sound", 1.));
+    v.death = slider(r.field(cat, "death_sound", 1.));
+    v.gun_sound = slider(r.field(cat, "gun_sound", 1.));
+    v.cues = slider(r.field(cat, "special_sound", 1.));
     // 仅回合启用时可折算独立音量。混用时不能压低其他事件。
     if round && !(bomb || health || grenade) && v.master > 0. {
-        v.cues = (r.bounded("round_sound_volume", 0., 1., 1.) / v.master).min(1.);
+        v.cues = (slider(r.bounded("round_sound_volume", 0., 1., 1.)) / v.master).min(1.);
         r.used.remove("round_sound_volume");
     }
 }
