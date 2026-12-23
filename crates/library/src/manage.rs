@@ -391,6 +391,14 @@ fn edit(
     }
     let dir = root.join("kill_icons").join(style);
     let exists = present(root)? && present(&root.join("kill_icons"))? && present(&dir)?;
+    if exists
+        && !fs::read_dir(root.join("kill_icons"))?
+            .flatten()
+            .any(|e| e.file_name() == style)
+    {
+        // Windows 不分大小写：新做「alpha」不能改到已有的「Alpha」
+        return Err(Exists);
+    }
     if !exists {
         if folder(roots, Shelf::Icon, style).is_some() {
             return Err(BuiltIn);

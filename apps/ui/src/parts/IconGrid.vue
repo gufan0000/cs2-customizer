@@ -47,7 +47,8 @@ async function put(to = style.value) {
 function make() {
   const n = name.value.trim();
   if (!n) return toast('先给这一套起个名字');
-  if (lib.icons.includes(n)) return toast(`已经有一套叫「${n}」了，换个名字`);
+  const old = lib.icons.find(x => x.toLowerCase() === n.toLowerCase());
+  if (old) return toast(`已经有一套叫「${old}」了，换个名字`);
   Object.assign(at, { level: 1, headshot: false });
   void put(n).then(() => { if (style.value === n) name.value = ''; });
 }

@@ -212,13 +212,16 @@ impl Engine {
     fn process(&mut self, received: Millis, now: Millis, d: &Value, out: &mut Vec<Event>) {
         let p = &d["player"];
         let target = id(&p["steamid"]);
-        let own = id(&d["provider"]["steamid"]).or_else(|| {
-            self.cfg
-                .steam_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        });
+        // 这一包没写是谁的电脑，就用之前认出来的
+        let own = id(&d["provider"]["steamid"])
+            .or(self.provider.as_deref())
+            .or_else(|| {
+                self.cfg
+                    .steam_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
         let mine = p.is_object() && (own.is_none() || target.is_none() || target == own);
         // 切换视角时，旧目标的到期事件不能算到新目标身上。
         if p.is_object() && self.game.spectating && (mine || target != Some(&self.observer.target))

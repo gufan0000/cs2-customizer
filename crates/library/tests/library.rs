@@ -1165,6 +1165,9 @@ fn edit_grid_timing_and_roundtrip() {
     }
     assert!(edit(put(Some([0, 1]))).is_err());
     assert_eq!(fs::read(&png).unwrap(), data);
+    // 只差大小写的名字不能改到已有的那一套
+    assert!(edit_icon(&dst.0, roots(&dst), "X", slot(), &put(None)).is_err());
+    assert_eq!(fs::read(&png).unwrap(), data);
     // 元数据已移走，旧图被占用时必须把元数据原样移回。
     {
         use std::os::windows::fs::OpenOptionsExt;

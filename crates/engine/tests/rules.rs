@@ -699,3 +699,17 @@ fn missing_activity_is_inactive() {
     gun(&mut p, "ak47", 27);
     assert_eq!(send(&mut e, 210, &p), [shot(1, false)]);
 }
+
+#[test]
+fn packet_without_provider_keeps_known_owner() {
+    let (mut e, mut p) = start();
+    p["provider"] = json!({"steamid": "me"});
+    send(&mut e, 1, &p);
+    p.as_object_mut().unwrap().remove("provider");
+    p["player"]["steamid"] = json!("mate");
+    for k in 1..4 {
+        kills(&mut p, k, 0);
+        let out = send(&mut e, 10 + k as u64, &p);
+        assert!(!out.iter().any(|x| matches!(x, E::Kill { .. })), "{out:?}");
+    }
+}

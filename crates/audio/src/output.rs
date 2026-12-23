@@ -46,6 +46,8 @@ struct Pending {
     // 在播 5 路、待连发 5 路、回合 2 路，另留 6 个排队位置。
     overlap: [Option<(Arc<Clip>, bool)>; 18],
     stop_round: bool,
+    // 停完马上又开枪时，停也不能丢
+    stop_gun: Option<u32>,
     // 最后一个 Arc 由生产者释放，避免在实时线程回收大块 PCM。
     current: [Option<Arc<Clip>>; N],
     retired: [Option<Arc<Clip>>; N],
@@ -70,6 +72,7 @@ impl Pending {
         }
         if g == Group::Gun {
             self.shots.fill(None);
+            self.stop_gun = Some(ms);
         }
         self.slots[g as usize] = Some(Command::Stop(g, ms))
     }
@@ -438,6 +441,9 @@ impl Playback {
         if std::mem::take(&mut q.stop_round) {
             self.mix.stop(Group::Round, 1000);
         }
+        if let Some(ms) = q.stop_gun.take() {
+            self.mix.stop(Group::Gun, ms);
+        }
         for p in q.shots.iter_mut().filter_map(Option::take) {
             self.mix.replace(p);
         }
@@ -488,6 +494,9 @@ impl Playback {
         // 已退出实时循环。下个端点不能继承已播声部，也不能在实时线程回收它们。
         q.current.fill(None);
         q.retired.fill(None);
+        for (_, active) in q.overlap.iter_mut().flatten() {
+            *active = false;
+        }
         for (slot, old) in q.slots.iter_mut().zip(&mut self.waiting) {
             if let Some((play, at, _)) = old.take() {
                 if slot.is_none() {

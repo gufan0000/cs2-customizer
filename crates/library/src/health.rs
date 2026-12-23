@@ -141,6 +141,10 @@ pub(super) fn audio(p: &Path) -> bool {
             file.take(256 * 1024 - 8192).read_to_end(&mut b)?;
             return Ok(if b[0] == b'R' { wav(&b, len) } else { ogg(&b) });
         }
+        // 改了后缀的 FLAC、M4A，播放器也放得出来
+        if b.starts_with(b"fLaC") || b.get(4..8) == Some(b"ftyp") {
+            return Ok(true);
+        }
         if b.starts_with(b"ID3") && b.len() >= 10 {
             let pos = b[6..10]
                 .iter()

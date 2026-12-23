@@ -261,7 +261,8 @@ impl Icon {
         self.now.is_some() || self.late.is_some()
     }
     fn fps(&self, m: &Meta) -> f32 {
-        self.place().fps.unwrap_or(m.fps).clamp(1.0, 240.0)
+        // 「播多久」是改帧率做到的：两帧放五秒只有 0.4，几百帧放半秒会上千
+        self.place().fps.unwrap_or(m.fps).clamp(0.1, 5000.0)
     }
     pub fn step(&mut self, dt: f32) {
         let (t, s) = match &mut self.now {
