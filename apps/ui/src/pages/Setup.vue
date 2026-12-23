@@ -82,7 +82,7 @@ const setMap = (m: string, id: string) => { if (id) s.mapKits.maps[m] = id; else
       <Row name="文字大小"><Seg v-model="s.general.bigText" label="文字大小" :options="[[false, '标准'], [true, '大一点']]" /></Row>
       <Row name="开机启动"><Sw v-model="s.general.autostart" label="开机启动" /></Row>
       <Row name="关掉窗口后继续工作" say="窗口完全退出，声音和特效照常有"><Sw v-model="s.general.keepRunning" label="关掉窗口后继续工作" /></Row>
-      <Row name="看别人打的时候不出声" say="阵亡后看队友、看比赛都算"><Sw v-model="s.general.muteSpectating" label="看别人打的时候不出声" /></Row>
+      <Row name="看别人打的时候不出声" say="阵亡后看队友、看比赛都算，击杀画面也不放"><Sw v-model="s.general.muteSpectating" label="看别人打的时候不出声" /></Row>
       <Row name="游戏里的小提示" say="切换功能时，在角落说一声"><Sw v-model="s.general.osd" label="游戏里的小提示" /></Row>
       <Row v-if="s.general.osd" name="小提示放哪"><select v-model="s.general.osdCorner" aria-label="小提示放哪"><option value="bottomRight">右下角</option><option value="bottomLeft">左下角</option><option value="topRight">右上角</option><option value="topLeft">左上角</option></select><button class="btn" @click="real({ type: 'hint' })">看一下</button></Row>
       <Row name="这个窗口少一点动画" say="电脑卡的时候打开，不影响游戏里的效果"><Sw v-model="s.general.calmUi" label="这个窗口少一点动画" /></Row>

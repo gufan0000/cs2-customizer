@@ -363,10 +363,12 @@ fn invalid_cfg_debounce_and_bounded_history() {
         h["rev"] = f.set(&h);
     }
     let port = h["settings"]["general"]["gsiPort"].as_u64().unwrap();
-    for _ in 0..80 {
+    for _ in 0..52 {
         for kills in 0..5 {
             f.gsi(port, kills, 100);
         }
+        // 真实游戏不会一口气塞几百个包。积压超过半秒的按迟到处理，不进记录
+        f.call(json!({"cmd":"recent"}));
     }
     let recent = wait(|| {
         let recent = f.call(json!({"cmd":"recent"}));
