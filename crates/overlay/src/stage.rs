@@ -282,6 +282,7 @@ impl Scene {
                     || old.flash.on != l.flash.on
                     || old.flash.image_rotation != l.flash.image_rotation;
                 self.icon.look = l.icon.clone();
+                self.icon.ink = crate::fx::ink(l.effects.preset);
                 self.icon.aim(l.icon_dir.as_deref());
                 if !l.flash.on {
                     self.fx.clear_flash();
@@ -412,6 +413,7 @@ impl Scene {
     pub fn lost(&mut self) {
         self.live = false;
         self.icon = Icon::new(self.look.icon.clone());
+        self.icon.ink = crate::fx::ink(self.look.effects.preset);
         self.icon.aim(self.look.icon_dir.as_deref());
         self.photo = None;
         self.pictures = [None, None];
@@ -521,9 +523,7 @@ impl Scene {
 
         if let Some([x, y, iw, ih]) = self.icon.rect(w, h) {
             let t = s.icon.open(&s.gpu, iw as u32, ih as u32)?;
-            s.gpu.begin(&s.gpu.target(&t)?, iw as u32, ih as u32);
-            self.icon.draw(&s.gpu)?;
-            s.gpu.end();
+            self.icon.draw(&s.gpu, &s.pen, &t)?;
             s.icon.place(x, y)?;
             commit |= s.icon.present()?;
         } else {

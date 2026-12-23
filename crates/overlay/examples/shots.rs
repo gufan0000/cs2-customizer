@@ -61,6 +61,8 @@ fn main() {
         FlashStyle::Flicker,
         FlashStyle::Spiral,
         FlashStyle::Particles,
+        FlashStyle::Pulse,
+        FlashStyle::Halo,
     ];
     for (i, style) in styles.into_iter().enumerate() {
         let mut l = Look::default();
@@ -154,10 +156,25 @@ fn main() {
         save(&shot, &gray, &dir.join(format!("card-{name}.png")));
     }
 
+    for (n, hs, at) in [
+        (1, false, 0.05),
+        (2, true, 0.12),
+        (3, false, 0.4),
+        (4, true, 1.7),
+        (5, false, 0.3),
+        (5, true, 0.9),
+    ] {
+        let mut l = Look::default();
+        l.icon.on = true;
+        l.effects.preset = presets[n as usize];
+        let shot = s.icon(&l, 1080, n, hs, at).unwrap().unwrap();
+        save(&shot, &back, &dir.join(format!("blade{n}-{hs}.png")));
+    }
     if let Some(icons) = args.get(2) {
         let l = Look {
             icon: KillIcon {
                 on: true,
+                style: Some("x".into()),
                 ..Default::default()
             },
             icon_dir: Some(icons.clone()),

@@ -38,6 +38,12 @@ const NEON: usize = 3;
 const TOXIC: usize = 4;
 const FROST: usize = 6;
 
+/// 一套特效的主色和亮色
+pub fn ink(p: EffectPreset) -> [[f32; 3]; 2] {
+    let k = &KINDS[PRESETS.iter().position(|v| *v == p).unwrap_or(0)];
+    [k.a, k.b]
+}
+
 /// 小而快的随机数，够撒火花用
 pub struct Rng(u32);
 impl Rng {
@@ -82,6 +88,8 @@ pub struct Fx {
     /// 游戏说现在正被闪。它只报「有」和「没有」，报不出有多白
     blind: bool,
     veil: f32,
+    /// 已经白了多久，决定退得多慢
+    held: f32,
 }
 
 impl Fx {
@@ -100,6 +108,7 @@ impl Fx {
             rng: Rng::new(0x9e37_79b9),
             blind: false,
             veil: 0.0,
+            held: 0.0,
         }
     }
 }
@@ -115,7 +124,8 @@ impl Fx {
     pub fn kill(&mut self, streak: u32, headshot: bool, aspect: f32) {
         let mut n = streak.clamp(1, 5) as f32;
         self.mode = match self.look.play {
-            EffectPlay::Chaos => (self.rng.f() * 8.0) as usize % 8,
+            // 不连着出同一套
+            EffectPlay::Chaos => (self.mode + 1 + (self.rng.f() * 7.0) as usize % 7) % 8,
             _ => PRESETS
                 .iter()
                 .position(|p| *p == self.look.preset)
@@ -191,6 +201,9 @@ impl Fx {
     }
 
     pub fn flashed(&mut self, on: bool) {
+        if on && !self.blind {
+            self.held = 0.0;
+        }
         self.blind = on;
     }
     /// 不淡出，马上收掉
@@ -255,6 +268,9 @@ impl Fx {
             0.0
         };
         let max = self.flash.opacity.max(0.01);
+        if self.blind {
+            self.held += dt;
+        }
         self.veil = if want > self.veil {
             if self.flash.fade_in {
                 (self.veil + max * dt / 0.3).min(want)
@@ -262,7 +278,10 @@ impl Fx {
                 want
             }
         } else if self.flash.fade_out {
-            (self.veil - max * dt * 1000.0 / self.flash.fade_ms.max(50) as f32).max(want)
+            // 正对着一颗白一秒出头，侧对着只白一两帧：白得短就退得快，不然擦到一下也糊半天
+            let full = self.flash.fade_ms.max(50) as f32 / 1000.0;
+            let secs = full * (0.2 + self.held * 0.75).min(1.0);
+            (self.veil - max * dt / secs).max(want)
         } else {
             want
         };

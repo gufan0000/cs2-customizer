@@ -1,5 +1,9 @@
 //! 击杀图标：一张图集按帧放，放完停一会儿再淡掉。素材格式见 crates/library/docs/素材目录.md
-use crate::gpu::{Gpu, Tex};
+use crate::{
+    blade::{self, Shot},
+    card,
+    gpu::{Gpu, Tex},
+};
 use model::{IconLook, KillIcon};
 use serde::Deserialize;
 use std::{
@@ -7,9 +11,16 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-use windows::core::Result;
+use windows::{
+    core::{Interface, Result},
+    Win32::Graphics::Direct3D11::{ID3D11Texture2D, D3D11_TEXTURE2D_DESC},
+};
 
 const FADE: f32 = 0.35;
+/// 亮起来多快
+const RISE: f32 = 0.1;
+/// 1080 高的屏幕上，放大 1 倍时图标多宽。素材做得多大都按这个来，换一套不会忽大忽小
+const WIDE: f32 = 350.0;
 
 #[derive(Clone, Deserialize)]
 pub struct Meta {
@@ -97,9 +108,17 @@ struct Sheet {
     size: [f32; 2],
     tex: Tex,
 }
-struct Playing {
-    name: String,
-    t: f32,
+enum Playing {
+    Sheet { name: String, t: f32 },
+    Blade(Shot),
+}
+impl Playing {
+    fn name(&self) -> Option<&String> {
+        match self {
+            Self::Sheet { name, .. } => Some(name),
+            Self::Blade(_) => None,
+        }
+    }
 }
 
 /// 一整套十档全放显存要一两百兆，所以只备着下一次击杀可能用到的那两档
@@ -116,6 +135,8 @@ pub struct Icon {
     /// 图还没解码完时来的击杀，解完补上
     late: Option<(u32, bool)>,
     now: Option<Playing>,
+    /// 自带图标的两种颜色，跟着屏幕特效
+    pub ink: [[f32; 3]; 2],
 }
 
 impl Icon {
@@ -131,7 +152,10 @@ impl Icon {
         if self.dir == dir {
             return;
         }
-        *self = Self::new(std::mem::take(&mut self.look));
+        *self = Self {
+            ink: self.ink,
+            ..Self::new(std::mem::take(&mut self.look))
+        };
         if let Some(d) = &dir {
             self.has = (1..=5)
                 .flat_map(|n| [format!("{n}"), format!("{n}hs")])
@@ -166,7 +190,7 @@ impl Icon {
     pub fn todo(&mut self) -> Vec<(PathBuf, String)> {
         let Some(dir) = &self.dir else { return vec![] };
         let late = self.late.and_then(|(n, hs)| self.pick(n, hs));
-        let now = self.now.as_ref().map(|p| p.name.clone());
+        let now = self.now.as_ref().and_then(|p| p.name().cloned());
         let keep: Vec<_> = self.need.iter().cloned().chain(late).chain(now).collect();
         self.sheets.retain(|k, _| keep.contains(k));
         let mut out = vec![];
@@ -207,12 +231,24 @@ impl Icon {
     }
 
     pub fn kill(&mut self, streak: u32, headshot: bool) {
+        if self.look.style.is_none() {
+            self.now = Some(Playing::Blade(Shot {
+                streak,
+                headshot: headshot && self.look.headshot,
+                t: 0.0,
+                alpha: self.place().opacity,
+                fade: self.look.fade,
+                a: self.ink[0],
+                b: self.ink[1],
+            }));
+            return;
+        }
         let Some(name) = self.pick(streak, headshot) else {
             return;
         };
         self.expect(streak + 1);
         if self.sheets.contains_key(&name) {
-            self.now = Some(Playing { name, t: 0.0 });
+            self.now = Some(Playing::Sheet { name, t: 0.0 });
         } else {
             self.late = Some((streak, headshot));
         }
@@ -228,9 +264,20 @@ impl Icon {
         self.place().fps.unwrap_or(m.fps).clamp(1.0, 240.0)
     }
     pub fn step(&mut self, dt: f32) {
-        let Some(p) = &mut self.now else { return };
-        p.t += dt;
-        let (t, s) = (p.t, self.sheets.get(&p.name));
+        let (t, s) = match &mut self.now {
+            None => return,
+            Some(Playing::Blade(b)) => {
+                b.t += dt;
+                if b.over() {
+                    self.now = None;
+                }
+                return;
+            }
+            Some(Playing::Sheet { name, t }) => {
+                *t += dt;
+                (*t, self.sheets.get(name))
+            }
+        };
         let fade = if self.look.fade { FADE } else { 0.0 };
         if s.is_none_or(|s| {
             t >= s.meta.frames as f32 / self.fps(&s.meta) + s.meta.hold_seconds + fade
@@ -240,10 +287,16 @@ impl Icon {
     }
     /// 现在占哪一块：左、上、宽、高，屏幕像素
     pub fn rect(&self, w: u32, h: u32) -> Option<[f32; 4]> {
-        let m = &self.sheets.get(&self.now.as_ref()?.name)?.meta;
         let (l, k) = (self.place(), h as f32 / 1080.0);
-        let size = [m.frame_width, m.frame_height]
-            .map(|v| (v as f32 * l.scale * k).round().clamp(1.0, 4096.0));
+        let size = match self.now.as_ref()? {
+            Playing::Blade(_) => [blade::SIDE; 2],
+            Playing::Sheet { name, .. } => {
+                let m = &self.sheets.get(name)?.meta;
+                let tall = m.frame_height as f32 / m.frame_width.max(1) as f32;
+                [WIDE, WIDE * tall]
+            }
+        }
+        .map(|v| (v * l.scale * k).round().clamp(1.0, 4096.0));
         Some([
             (w as f32 / 2.0 + l.x * k - size[0] / 2.0).round(),
             (h as f32 / 2.0 + l.y * k - size[1] / 2.0).round(),
@@ -251,14 +304,22 @@ impl Icon {
             size[1],
         ])
     }
-    /// 把当前这一帧铺满画布
-    pub fn draw(&self, gpu: &Gpu) -> Result<()> {
-        let now = self.now.as_ref();
-        let Some((p, s)) = now.and_then(|p| Some((p, self.sheets.get(&p.name)?))) else {
-            return Ok(());
+    /// 把当前这一帧铺满画布，画布就是 `rect` 那么大
+    pub fn draw(&self, gpu: &Gpu, pen: &card::Pen, to: &ID3D11Texture2D) -> Result<()> {
+        let mut d = D3D11_TEXTURE2D_DESC::default();
+        unsafe { to.GetDesc(&mut d) };
+        let (t, s) = match &self.now {
+            None => return Ok(()),
+            Some(Playing::Blade(b)) => {
+                return b.draw(&gpu.d2d, &pen.0, &gpu.canvas(&to.cast()?)?, d.Width as f32)
+            }
+            Some(Playing::Sheet { name, t }) => match self.sheets.get(name) {
+                Some(s) => (*t, s),
+                None => return Ok(()),
+            },
         };
         let (m, fps) = (&s.meta, self.fps(&s.meta));
-        let i = ((p.t * fps) as u32).min(m.frames - 1);
+        let i = ((t * fps) as u32).min(m.frames - 1);
         let (x, y) = (i % m.cols * m.frame_width, i / m.cols * m.frame_height);
         // 往里缩半个像素，放大时不会渗进旁边一帧
         let src = [
@@ -267,9 +328,15 @@ impl Icon {
             ((x + m.frame_width) as f32 - 0.5) / s.size[0],
             ((y + m.frame_height) as f32 - 0.5) / s.size[1],
         ];
-        let over = p.t - (m.frames as f32 / fps + m.hold_seconds);
-        let fade = (1.0 - over.max(0.0) / FADE).clamp(0.0, 1.0);
+        let over = t - (m.frames as f32 / fps + m.hold_seconds);
+        let mut seen = (1.0 - over.max(0.0) / FADE).clamp(0.0, 1.0);
+        if self.look.fade {
+            seen = seen.min((t / RISE).min(1.0));
+        }
         let all = [0.0, 0.0, 1.0, 1.0];
-        gpu.pic(&s.tex, all, src, fade * self.place().opacity, 0.0)
+        gpu.begin(&gpu.target(to)?, d.Width, d.Height);
+        let r = gpu.pic(&s.tex, all, src, seen * self.place().opacity, 0.0);
+        gpu.end();
+        r
     }
 }

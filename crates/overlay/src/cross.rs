@@ -198,7 +198,7 @@ impl Cross {
                 M32: at[1].round(),
                 ..Matrix3x2::identity()
             };
-            let turn = Matrix3x2::rotation_around(rot, Vector2 { X: C, Y: C });
+            let turn = Matrix3x2::rotation_around(rot.to_degrees(), Vector2 { X: C, Y: C });
             d.SetTransform(&(turn * move_to));
             let straight = rot == 0.0;
             d.SetAntialiasMode(if straight {

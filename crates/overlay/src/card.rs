@@ -75,7 +75,7 @@ impl Card {
 pub type Pictures = [Option<ID2D1Bitmap1>; 2];
 
 /// 画字用的，和显卡设备无关
-pub struct Pen(IDWriteFactory);
+pub struct Pen(pub IDWriteFactory);
 impl Pen {
     pub fn new() -> Result<Self> {
         unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.map(Self)

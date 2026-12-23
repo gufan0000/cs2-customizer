@@ -27,6 +27,7 @@ impl Drop for Dir {
 fn icon(d: &Dir) -> Icon {
     let mut i = Icon::new(KillIcon {
         on: true,
+        style: Some("x".into()),
         ..Default::default()
     });
     i.aim(Some(&d.0));
@@ -60,6 +61,42 @@ fn icon_waits_for_picture_and_missing_style_shows_nothing() {
     assert!(!i.playing());
 }
 
+#[test]
+fn built_in_icon_plays_without_any_files() {
+    for fade in [true, false] {
+        let mut i = Icon::new(KillIcon {
+            on: true,
+            fade,
+            ..Default::default()
+        });
+        i.kill(3, true);
+        let r = i.rect(1920, 1080).unwrap();
+        assert_eq!(r[0] + r[2] / 2.0, 960.0);
+        let mut secs = 0.0;
+        while i.playing() {
+            i.step(DT);
+            secs += DT;
+            assert!(secs < 3.0, "停不下来");
+        }
+    }
+}
+#[test]
+fn brief_flash_clears_faster() {
+    let secs = |held: usize| {
+        let mut f = flash(false, true);
+        f.flashed(true);
+        (0..held).for_each(|_| f.step(DT, WIDE));
+        f.flashed(false);
+        let mut n = 0;
+        while f.veiled() {
+            f.step(DT, WIDE);
+            n += 1;
+        }
+        n
+    };
+    assert!(secs(1) * 3 < secs(80), "擦到一下很快就退干净");
+}
+
 fn flash(fade_in: bool, fade_out: bool) -> Fx {
     let l = model::Flash {
         on: true,
@@ -75,7 +112,7 @@ fn flash(fade_in: bool, fade_out: bool) -> Fx {
 fn flash_fades_out_and_clears_at_once() {
     let mut f = flash(false, true);
     f.flashed(true);
-    f.step(DT, WIDE);
+    (0..80).for_each(|_| f.step(DT, WIDE));
     assert!((f.uniforms(100, 50).flash - 0.6).abs() < 1e-4);
     f.flashed(false);
     for _ in 0..30 {

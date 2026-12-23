@@ -166,6 +166,8 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
             float2 cell = p * 26 + float2(0, -t * 2), id = floor(cell), o2 = h2(id);
             c = lerp(fc, 1, smoothstep(.16 * o2.x + .04, 0, length(frac(cell) - .25 - o2 * .5)) * (.5 + .5 * sin(t * 5 + o2.y * 40)));
         }
+        else if (s == 7) f *= .8 + .2 * sin(t * 5); // 一明一暗，慢慢地
+        else if (s == 8) f *= lerp(1.15, .3, smoothstep(.02, .8, r)); // 中间最亮，往外散
         f = saturate(f);
         o.rgb = o.rgb * (1 - f) + c * f;
         o.a = o.a * (1 - f) + f;

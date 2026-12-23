@@ -131,6 +131,7 @@ impl Shots {
         at: f32,
     ) -> Result<Option<Shot>> {
         let mut i = Icon::new(look.icon.clone());
+        i.ink = crate::fx::ink(look.effects.preset);
         i.aim(look.icon_dir.as_deref());
         i.kill(streak, hs);
         for job in i.todo() {
@@ -142,9 +143,7 @@ impl Shots {
         };
         let (w, h) = (w as u32, h as u32);
         let t = self.sheet(w, h)?;
-        self.gpu.begin(&self.gpu.target(&t)?, w, h);
-        i.draw(&self.gpu)?;
-        self.gpu.end();
+        i.draw(&self.gpu, &card::Pen::new()?, &t)?;
         self.done(&t, w, h).map(Some)
     }
 }
