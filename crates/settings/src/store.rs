@@ -357,7 +357,10 @@ impl Store {
         Ok(list)
     }
     pub fn snapshots(&self) -> Vec<Snapshot> {
-        self.list().unwrap_or_default()
+        let mut list = self.list().unwrap_or_default();
+        // 更新过的方案也算新的
+        list.sort_by(|a, b| b.at.cmp(&a.at));
+        list
     }
     pub fn take_snapshot(&mut self, name: &str, auto: bool) -> io::Result<Snapshot> {
         self.write_snapshot(name, auto, self.raw.clone(), None)

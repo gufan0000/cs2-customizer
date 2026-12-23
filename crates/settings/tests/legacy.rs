@@ -351,8 +351,8 @@ fn boundary_values_and_defaults() {
     s.magnifier.sens_scale = 0.05;
     s.magnifier.offset = [-1000., 1000.];
     s.crosshair.opacity = 0.;
-    s.flash.opacity = 0.01;
-    s.flash.image_opacity = 0.01;
+    s.flash.opacity = 0.;
+    s.flash.image_opacity = 0.;
     s.viewmodel.auto_every_ms = 200;
     s.music.fade_out_ms = 0;
     s.music.revive_volume = 0.;
@@ -363,8 +363,8 @@ fn boundary_values_and_defaults() {
     s.music.fade_out_ms = 60001;
     s.music.revive_volume = 2.;
     s.cues.low_health_every_ms = u32::MAX;
-    s.flash.opacity = 0.;
-    s.flash.image_opacity = 0.;
+    s.flash.opacity = -0.1;
+    s.flash.image_opacity = 1.1;
     s.magnifier.hold_delay_ms = 501;
     s.viewmodel.auto_every_ms = 199;
     s.magnifier.base_sens = 0.01;

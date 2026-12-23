@@ -263,17 +263,16 @@ impl Fx {
         self.sparks.retain(|s| s.age < s.life);
 
         let want = if self.flash.on && self.blind {
-            self.flash.opacity
+            1.0
         } else {
             0.0
         };
-        let max = self.flash.opacity.max(0.01);
         if self.blind {
             self.held += dt;
         }
         self.veil = if want > self.veil {
             if self.flash.fade_in {
-                (self.veil + max * dt / 0.3).min(want)
+                (self.veil + dt / 0.3).min(want)
             } else {
                 want
             }
@@ -281,7 +280,7 @@ impl Fx {
             // 正对着一颗白一秒出头，侧对着只白一两帧：白得短就退得快，不然擦到一下也糊半天
             let full = self.flash.fade_ms.max(50) as f32 / 1000.0;
             let secs = full * (0.2 + self.held * 0.75).min(1.0);
-            (self.veil - max * dt / secs).max(want)
+            (self.veil - dt / secs).max(want)
         } else {
             want
         };
@@ -298,7 +297,7 @@ impl Fx {
     }
     /// 闪光图片现在该多实，0～1
     pub fn picture(&self) -> f32 {
-        self.veil / self.flash.opacity.max(0.01) * self.flash.image_opacity
+        self.veil * self.flash.image_opacity
     }
 
     pub fn uniforms(&self, w: u32, h: u32) -> Uniforms {
@@ -314,7 +313,7 @@ impl Fx {
             a: k.a,
             b: k.b,
             width: self.look.width.max(0.02),
-            flash: self.veil,
+            flash: self.veil * self.flash.opacity,
             flash_color: rgb(&self.flash.color),
             flash_style: match self.flash.style {
                 FlashStyle::Standard => 0.0,

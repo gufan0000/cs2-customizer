@@ -683,6 +683,7 @@ impl Core {
             if matches!(
                 e,
                 GameEvent::Connected { on: false }
+                    | GameEvent::RoundReset
                     | GameEvent::MatchReset { .. }
                     | GameEvent::Death
                     | GameEvent::Spectating { on: true }
@@ -1049,6 +1050,9 @@ impl Core {
             }
             Call::StopPreview => {
                 self.audio.stop_preview();
+                if self.desktop.is_some() {
+                    self.desktop_until = Some(now)
+                }
                 Ok(Value::Null)
             }
             Call::Library => Ok(json!(self.brain.lib.summary())),

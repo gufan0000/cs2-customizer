@@ -128,6 +128,12 @@ fn delayed_hold_cancels_and_waits_for_each_key() {
     r.run(Event::Tick, t + ms(250));
     r.run(Event::Tick, t + ms(340));
     assert_eq!(r.last.0, 2.);
+
+    r.run(press("f8", false), t + ms(400));
+    r.run(press("mouse2", true), t + ms(1000));
+    r.run(Event::Weapon(Some("deagle".into())), t + ms(1050));
+    r.run(Event::Tick, t + ms(1500));
+    assert_eq!(r.last, RESET);
 }
 #[test]
 fn toggle_double() {

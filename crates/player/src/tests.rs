@@ -36,6 +36,7 @@ const PLAY: MusicAct = MusicAct::Play { index: None };
 fn link_and_manual_override() {
     let mut s = state(PlayOrder::Sequence);
     s.music.death_volume = Some(0.8);
+    s.music.revive_volume = 0.4;
     s.life(Life::Dead);
     assert!(s.playing);
     assert_eq!(s.volume(), 0.8);

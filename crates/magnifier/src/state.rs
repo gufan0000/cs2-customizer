@@ -106,7 +106,13 @@ impl State {
                     || self.config.second_key != m.second_key;
                 self.config = *m;
             }
-            Event::Weapon(w) => self.weapon = w,
+            Event::Weapon(w) => {
+                // 还没放大就换了枪：那一下不是为新枪按的
+                if w != self.weapon && !self.active {
+                    self.pressed = [None; 2];
+                }
+                self.weapon = w
+            }
             Event::Alive(a) => self.alive = a,
             Event::Press(p) => {
                 if let Some(i) = self

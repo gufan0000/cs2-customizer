@@ -274,8 +274,8 @@ pub fn normalize(s: &mut Settings) -> Vec<String> {
     let f = &mut s.flash;
     check!(f.color, color(&f.color), "#43e8ff".into(), "闪光颜色");
     f.color.make_ascii_lowercase();
-    range!(f.opacity, 0.01, 1., 0.6, "闪光透明度");
-    range!(f.image_opacity, 0.01, 1., 0.4, "图片透明度");
+    range!(f.opacity, 0., 1., 0.6, "闪光透明度");
+    range!(f.image_opacity, 0., 1., 0.4, "图片透明度");
     range!(f.sound_volume, 0., 1., 0.6, "闪光音量");
     range!(f.fade_ms, 0, 60000, 1400, "闪光时间");
     check!(

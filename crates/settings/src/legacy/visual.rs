@@ -125,7 +125,7 @@ fn crosshair(r: &mut Reader, c: &mut Crosshair) {
     };
     // 新版这两种的大小看 thickness：点是直径，自己画的是一格多大
     match c.shape {
-        CrosshairShape::Dot => c.thickness = (size / 4.).floor().max(2.) * 2.,
+        CrosshairShape::Dot => c.thickness = ((size / 4.).floor().max(2.) * 2.).min(100.),
         CrosshairShape::Custom => c.thickness = (size / 15.).max(1.),
         _ => (),
     }
@@ -204,7 +204,7 @@ fn mag_key(k: String) -> String {
 fn magnifier(r: &mut Reader, m: &mut Magnifier) {
     m.on = r.get("magnifier_enabled", false);
     let v = r.obj("magnifier");
-    m.hold_delay_ms = r.field(v, "debounce_time", 150);
+    m.hold_delay_ms = r.field(v, "debounce_time", 150).min(500);
     m.zoom = r.field(v, "zoom_factor", 2.);
     let old = r.field(v, "hotkey", "右键".to_string());
     m.key = mag_key(r.field(v, "primary_hotkey", old.clone()));

@@ -267,7 +267,7 @@ impl Listener {
             .filter(|v| devices[usize::from(*v <= 6)])
             .collect();
         if devices[0] && !old[0] {
-            for vk in 160..=165 {
+            for vk in (160..=165).chain([91, 92]) {
                 if unsafe { GetAsyncKeyState(vk) } < 0 {
                     next.down.push(vk as u16)
                 }

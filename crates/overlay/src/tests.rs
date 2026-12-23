@@ -136,6 +136,14 @@ fn flash_fades_out_and_clears_at_once() {
     f.flashed(false);
     f.step(DT, WIDE);
     assert!(!f.wide(), "不淡出就立刻没");
+
+    // 只要图片、不要底色
+    let mut f = flash(false, false);
+    f.flash.opacity = 0.0;
+    f.flash.image_opacity = 0.5;
+    f.flashed(true);
+    f.step(DT, WIDE);
+    assert_eq!((f.uniforms(100, 50).flash, f.picture()), (0.0, 0.5));
 }
 
 #[test]
