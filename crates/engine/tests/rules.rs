@@ -239,7 +239,7 @@ fn r14_r18_fire_then_knife() {
     assert_eq!(send(&mut e, 100, &p), [kill(1, false, "awp")]);
     tick(&mut e, 150);
     kills(&mut p, 2, 0);
-    assert_eq!(send(&mut e, 200, &p), [kill(2, false, "knife")]);
+    assert_eq!(send(&mut e, 200, &p), [kill(2, false, "awp")]);
     kills(&mut p, 3, 0);
     assert_eq!(send(&mut e, 500, &p), [kill(3, false, "knife")]);
 }

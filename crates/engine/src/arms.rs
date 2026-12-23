@@ -103,9 +103,11 @@ impl Arms {
                 }
             }
         }
-        // 刀和电击枪只让位给同一包的掉弹证据。
+        // 打完一枪马上换刀跑，击杀那一包会晚一拍，还算枪的；拿刀久一点就是刀杀。
+        // 电击枪自己会掉弹，只让位给同一包的证据。
         let ttl = match self.held().map(|w| w.class) {
-            Some(WeaponClass::Knife | WeaponClass::Taser) => 0,
+            Some(WeaponClass::Knife) => 300,
+            Some(WeaponClass::Taser) => 0,
             Some(_) => 1200,
             None => 600,
         };

@@ -53,6 +53,7 @@ export const MORE: { name: string; say: string; go: PageId; tab?: SetTab; words:
   { name: '换 CS2 位置', say: '软件找错了游戏文件夹时用', go: 'set', tab: 'general', words: '路径 目录 安装位置' },
   { name: '死斗怎么算连杀', say: '按回合算，还是按这条命算', go: 'kill', words: '死斗模式 官匹 竞技 连杀' },
   { name: '看队友时静音', say: '看别人打的时候不出声', go: 'set', tab: 'general', words: '观战 静音' },
+  { name: '官网、社区、QQ 群', say: '找素材、问问题', go: 'set', tab: 'general', words: '客服 联系 作者 交流群 加群 网站 教程 B站 bilibili 反馈' },
   { name: '开机启动', say: '开电脑就自动打开', go: 'set', tab: 'general', words: '自启' },
 ];
 

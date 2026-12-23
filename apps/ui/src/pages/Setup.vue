@@ -42,7 +42,7 @@ const menu = ref(''), naming = ref('');
 const openMenu = (x: Snapshot) => { menu.value = menu.value === x.id ? '' : x.id; naming.value = x.name; sure.value = ''; };
 async function rename(x: Snapshot) { const to = naming.value.trim(); if (to && to !== x.name) try { await call({ cmd: 'renameSnapshot', id: x.id, name: to }); await load(); toast(`改名叫「${to}」了`); } catch (e) { bad(e, '没改成'); } menu.value = ''; }
 async function over(x: Snapshot) { await flush(); try { await call({ cmd: 'updateSnapshot', id: x.id }); await load(); toast(`「${x.name}」更新成现在的设置了。原来那份也留着`); } catch (e) { bad(e, '没存成'); } menu.value = ''; }
-const LINKS: [string, string, string][] = [['site', '官网', '下载、看教程'], ['community', '素材社区', '别人做好的声音、图标，下载了拖进来就能用'], ['video', 'B 站教程', ''], ['source', '开源代码', '看看软件是怎么做的']];
+const LINKS: [string, string, string][] = [['site', '官网', '下载、看教程'], ['community', '素材社区', '别人做好的声音、图标，下载了拖进来就能用'], ['video', 'B 站', '看作者发的教程和新功能'], ['source', '开源代码', '看看软件是怎么做的'], ['rescue', '疑难解决包', '软件打不开、装不上时，用它自动找原因']];
 const links = computed(() => LINKS.filter(([k]) => ui.links[k]));
 const qq = async () => { await navigator.clipboard.writeText(ui.links.qq).then(() => toast('群号复制好了，去 QQ 里搜'), () => toast('没复制成，再点一次')); };
 async function back(x: Snapshot) { await flush(); try { await call({ cmd: 'restoreSnapshot', id: x.id }); toast(`换成「${x.name}」了。原来的也存了一份`); await load(); } catch (e) { toast(typeof e === 'string' ? e : '这一份打不开了'); } }

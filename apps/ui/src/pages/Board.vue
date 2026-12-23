@@ -3,7 +3,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue';
 import type { BoardStatus } from '../gen/BoardStatus';
 import type { Forward } from '../gen/Forward';
 import { call, choose, openUrl } from '../core';
-import { edit, flush, s, toast } from '../store';
+import { edit, flush, s, toast, ui } from '../store';
 import { slots } from '../take';
 import Head from '../parts/Head.vue';
 import KeyPick from '../parts/KeyPick.vue';
@@ -36,7 +36,7 @@ const FWD: [keyof Omit<Forward, 'on'>, string][] = [['killSound', '击杀音效'
 <template>
   <div class="wrap">
     <Head fn="board" />
-    <section v-if="st && !st.cable" class="pane"><h2>还差一步，队友才听得到</h2><p>要装一个免费的小驱动 VB-Cable，它把声音送进语音。装好后重启电脑，回到这里就会自动认出来。</p><div class="bar"><button class="btn go" @click="openUrl('https://vb-audio.com/Cable/')">去下载 VB-Cable</button></div></section>
+    <section v-if="st && !st.cable" class="pane"><h2>还差一步，队友才听得到</h2><p>要装一个免费的小驱动 VB-Cable，它把声音送进语音。装好后重启电脑，回到这里就会自动认出来。</p><div class="bar"><button class="btn go" @click="openUrl(ui.links.cable ?? 'https://vb-audio.com/Cable/')">去下载 VB-Cable</button></div></section>
     <p v-else-if="st" class="note">在 CS2 的语音设置里，把麦克风选成「CABLE Output」。你平时说话的声音也会从这里送过去{{ st.microphone ? `，现在用的是「${st.microphone}」` : '，但是没有找到你的麦克风' }}。</p>
     <div class="two">
       <section class="pane list"><div v-for="(b, i) in s.soundboard.slots" :key="i"><Row :name="b.name || '没起名'"><KeyPick v-bind="slotKey(i)" :label="`放声音：${b.name}`" /><button class="ic sm" :aria-label="`放一下 ${b.name}`" title="放一下" @click="hear(i)">▶</button><button class="ic sm" :aria-expanded="open === i" :aria-label="`调整 ${b.name}`" title="调整" @click="open = open === i ? -1 : i">⋯</button></Row><div v-if="open === i" class="sub"><Row name="名字"><input v-model="b.name" class="txt" type="text" maxlength="16" aria-label="名字" /></Row><Slide v-model="b.volume" name="音量" :min="0" :max="200" :times="100" unit="%" /><span class="bar"><button class="lnk end" @click="swap(i)">换个声音文件</button><button class="lnk end" @click="edit(() => s.soundboard.slots.splice(i, 1), `删掉了「${b.name}」`); open = -1">删掉</button></span></div></div>
