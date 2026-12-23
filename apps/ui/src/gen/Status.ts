@@ -18,4 +18,8 @@ gameFilesOk: boolean,
 /**
  * 文件写好了，但 CS2 是在那之前打开的，要重开才生效
  */
-gameNeedsRestart: boolean, outputDevice: string | null, gsiPort: number, };
+gameNeedsRestart: boolean, 
+/**
+ * CS2 设成了独占全屏，画面类功能会被挡住。读不到就当没有
+ */
+exclusiveFullscreen: boolean, outputDevice: string | null, gsiPort: number, };

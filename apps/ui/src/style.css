@@ -141,3 +141,5 @@ p,small{text-wrap:pretty}
 .bigtxt .look .pane{max-height:calc((100vh - 94px)/1.12)}
 @media(max-width:1080px) and (min-width:761px){.look .hudc{gap:0;justify-content:space-between}.look .hudc button{width:26px;height:26px}}
 .pane>.fold:first-child{border-top:0;padding-top:0}.packs{position:relative}input[type=search]::-webkit-search-cancel-button{filter:invert(1)}
+/* 顶栏里的小播放条 */
+.mini{display:flex;align-items:center;max-width:210px;margin-left:10px;border:1px solid var(--line);border-radius:var(--r);height:36px;background:#0e0d11cc}.mini .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;color:var(--mid);height:100%}.mini .nm:hover{color:var(--ink)}.mini .ic svg{width:15px}@media(max-width:1080px){.mini .nm{display:none}}@media(max-width:760px){.mini{display:none}}

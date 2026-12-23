@@ -862,6 +862,7 @@ impl Core {
                         .map(Into::into)
                         .collect(),
                     sample_song: self.sample.map(Into::into),
+                    links: Default::default(),
                 }))
             }
             Call::SetSettings { base, settings } => {
@@ -869,13 +870,13 @@ impl Core {
             }
             Call::Preview { what } => {
                 self.audio.stop_preview();
-                if matches!(what, Preview::Screen) {
+                if let Preview::Screen { streak, headshot } = what {
                     if self.screen.is_none() {
                         return Err(words::NO_SCREEN.into());
                     }
                     self.draw(Show::Kill {
-                        streak: 5,
-                        headshot: false,
+                        streak,
+                        headshot,
                         preview: true,
                     });
                 }
@@ -898,6 +899,16 @@ impl Core {
             | Call::AimPlaces
             | Call::OpenFolder { .. }
             | Call::ReadSongs { .. } => unreachable!(),
+            Call::MakeStyle { .. }
+            | Call::EditIcon { .. }
+            | Call::IconInfo { .. }
+            | Call::ExportStyle { .. }
+            | Call::OpenStyle { .. }
+            | Call::OpenAim { .. }
+            | Call::Rescan
+            | Call::OpenLink { .. }
+            | Call::RenameSnapshot { .. }
+            | Call::UpdateSnapshot { .. } => Err("还没做好".into()),
             Call::StopFetch => {
                 self.fetching.store(true, Relaxed);
                 Ok(Value::Null)

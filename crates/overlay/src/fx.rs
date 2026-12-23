@@ -305,6 +305,8 @@ impl Fx {
                 FlashStyle::Flicker => 4.0,
                 FlashStyle::Spiral => 5.0,
                 FlashStyle::Particles => 6.0,
+                FlashStyle::Pulse => 7.0,
+                FlashStyle::Halo => 8.0,
             },
             mode: self.mode as i32,
             shock,

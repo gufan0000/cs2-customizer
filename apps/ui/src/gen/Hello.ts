@@ -19,4 +19,10 @@ songSites: Array<string>,
 /**
  * 一首现成的歌的链接，歌单空着时给用户先用
  */
-sampleSong: string | null, };
+sampleSong: string | null, 
+/**
+ * 能打开的网址或群号。键：`site`、`community`、`community/kill`（按素材类别，
+ * 图标是 `community/icon`、闪光图是 `community/flashImage`）、`qq`、`video`、`source`、
+ * `cable`（虚拟声卡下载页）。没有的键界面就不出现入口
+ */
+links: { [key in string]?: string }, };

@@ -3,6 +3,7 @@
 //! 收推送另开一条：第一行写 `{"cmd":"listen"}`，之后核心每有事就写一行 `Push`；这条断开就是界面关了。
 use crate::{event::*, settings::Settings};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use ts_rs::TS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TS)]
@@ -64,8 +65,51 @@ pub enum Call {
     Import {
         paths: Vec<String>,
     },
+    /// 用几个音频拼一套自己的声音，装进素材库。回装好的 `Installed`
+    MakeStyle {
+        make: NewStyle,
+    },
+    /// 改一套击杀图标里的一格；没有这一套就新建
+    EditIcon {
+        style: String,
+        slot: IconSlot,
+        act: IconAct,
+    },
+    /// 一套图标每一格的情况。回 `Vec<IconInfo>`，没有的格不在里面
+    IconInfo {
+        style: String,
+    },
+    /// 把一套素材打成 zip，别人拖进来就能用
+    ExportStyle {
+        shelf: Shelf,
+        name: String,
+        path: String,
+    },
+    /// 在资源管理器里打开这套素材在的文件夹
+    OpenStyle {
+        shelf: Shelf,
+        name: String,
+    },
+    /// 打开这张图放瞄点图的文件夹；空 = 打开总的那个
+    OpenAim {
+        map: Option<String>,
+    },
+    /// 重新看一遍素材文件夹，有变化才推 `LibraryChanged`
+    Rescan,
+    /// 打开 `Hello.links` 里的一个网址
+    OpenLink {
+        id: String,
+    },
     /// 回 `Vec<Snapshot>`，新的在前
     Snapshots,
+    RenameSnapshot {
+        id: String,
+        name: String,
+    },
+    /// 用现在的设置盖掉这一份。盖之前把原来那份另存成自动备份
+    UpdateSnapshot {
+        id: String,
+    },
     TakeSnapshot {
         name: String,
     },
@@ -84,7 +128,7 @@ pub enum Call {
     RepairGame,
     /// 最近发生的事和有没有出声。回 `Vec<LogLine>`
     Recent,
-    /// 只看不改。回 `Crosshair`；`on` 和快速回正照现在的设置
+    /// 只看不改。回 `SharedCrosshair`；`on` 和快速回正照现在的设置
     ReadCrosshair {
         code: String,
     },
@@ -291,8 +335,102 @@ pub enum Preview {
         style: String,
     },
     Test,
-    /// 在桌面上真放一次五杀的画面，看画面层是不是好的
-    Screen,
+    /// 在桌面上真放一次击杀的画面，看画面层是不是好的
+    Screen {
+        streak: u32,
+        headshot: bool,
+    },
+    /// 在桌面上真白一次，样式、图片都照设置来
+    Flash {
+        ms: u32,
+    },
+    /// 角落里的小提示
+    Hint,
+    /// 随便拿一张装好的瞄点图放几秒，看看大小和位置
+    Aim,
+}
+
+/// 拼一套声音要的东西
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub struct NewStyle {
+    pub name: String,
+    pub kind: SoundKind,
+    /// 只给这把枪用；空 = 通用。枪声、切枪、换弹、投掷物必须写
+    pub weapon: Option<String>,
+    pub files: Vec<NewFile>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub struct NewFile {
+    pub path: String,
+    /// 第几杀，1～5。只有击杀音效和语音看它
+    pub level: Option<u32>,
+    pub headshot: bool,
+    /// 给哪个提示音用。只有 `Cue` 类看它
+    pub cue: Option<Cue>,
+}
+
+/// 一套击杀图标里的一格
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub struct IconSlot {
+    /// 1～5
+    pub level: u32,
+    pub headshot: bool,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub enum IconAct {
+    /// 放一个图片、动图或视频进来，原来有就换掉
+    Put {
+        path: String,
+        cut: IconCut,
+    },
+    /// 整段播完要多久，毫秒。不会动的图就是停留多久
+    Time {
+        ms: u32,
+    },
+    Remove,
+}
+/// 做图标时怎么处理画面
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub struct IconCut {
+    /// 裁掉四周的空白
+    pub trim: bool,
+    /// 去掉纯色背景：和四个角的颜色差多少以内算背景，0～128
+    pub key: Option<u32>,
+    /// 这张图本身是图集：几列、几行
+    pub grid: Option<[u32; 2]>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub struct IconInfo {
+    pub slot: IconSlot,
+    pub frames: u32,
+    /// 播完要多久，含最后停住的时间
+    pub ms: u32,
+}
+
+/// 从分享码读出来的准心
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub struct SharedCrosshair {
+    pub crosshair: crate::settings::Crosshair,
+    /// 码里有、我们画不出来的，一条一句给人看的话
+    pub notes: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, TS)]
@@ -326,6 +464,10 @@ pub struct Hello {
     pub song_sites: Vec<String>,
     /// 一首现成的歌的链接，歌单空着时给用户先用
     pub sample_song: Option<String>,
+    /// 能打开的网址或群号。键：`site`、`community`、`community/kill`（按素材类别，
+    /// 图标是 `community/icon`、闪光图是 `community/flashImage`）、`qq`、`video`、`source`、
+    /// `cable`（虚拟声卡下载页）。没有的键界面就不出现入口
+    pub links: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
@@ -363,6 +505,8 @@ pub struct Status {
     pub game_files_ok: bool,
     /// 文件写好了，但 CS2 是在那之前打开的，要重开才生效
     pub game_needs_restart: bool,
+    /// CS2 设成了独占全屏，画面类功能会被挡住。读不到就当没有
+    pub exclusive_fullscreen: bool,
     pub output_device: Option<String>,
     pub gsi_port: u16,
 }
@@ -437,6 +581,20 @@ pub struct ImportReport {
     pub done: Vec<String>,
     /// 没装的和原因
     pub skipped: Vec<String>,
+    /// 装好的那几套，界面给「现在就用」和「删掉刚装的」
+    pub styles: Vec<Installed>,
+    /// 认不出该放哪的音频，完整路径。不算进 `skipped`，界面问用户要做成什么
+    pub loose: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub struct Installed {
+    pub shelf: Shelf,
+    pub name: String,
+    /// 这一套里给哪几把枪用；空 = 通用
+    pub weapons: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]

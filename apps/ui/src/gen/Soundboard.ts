@@ -3,7 +3,11 @@ import type { BoardMode } from "./BoardMode";
 import type { BoardSlot } from "./BoardSlot";
 import type { Forward } from "./Forward";
 
-export type Soundboard = { on: boolean, volume: number, mode: BoardMode, 
+export type Soundboard = { on: boolean, 
+/**
+ * 0～2，1 是原来的大小
+ */
+volume: number, mode: BoardMode, 
 /**
  * 自己也听到
  */

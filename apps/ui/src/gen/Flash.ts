@@ -2,7 +2,11 @@
 import type { FlashStyle } from "./FlashStyle";
 import type { Rotation } from "./Rotation";
 
-export type Flash = { on: boolean, color: string, opacity: number, style: FlashStyle, fadeIn: boolean, fadeOut: boolean, fadeMs: number, 
+export type Flash = { on: boolean, color: string, opacity: number, style: FlashStyle, fadeIn: boolean, fadeOut: boolean, 
+/**
+ * 正对着一颗闪光时多久退干净；只擦到一下的按比例更快
+ */
+fadeMs: number, 
 /**
  * 图片风格；空 = 不放图
  */

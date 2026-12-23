@@ -390,7 +390,9 @@ impl Brain {
                 true,
                 Some(&style),
             ),
-            Preview::Screen => return vec![],
+            Preview::Screen { .. } | Preview::Flash { .. } | Preview::Hint | Preview::Aim => {
+                return vec![]
+            }
             Preview::Test => Action::Play(Sound {
                 kind: K::Cue,
                 style: "测试音".into(),

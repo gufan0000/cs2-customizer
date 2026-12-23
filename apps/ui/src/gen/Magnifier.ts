@@ -3,7 +3,11 @@ import type { HoldOrToggle } from "./HoldOrToggle";
 
 export type Magnifier = { on: boolean, zoom: number, key: string, secondKey: string | null, trigger: HoldOrToggle, 
 /**
- * 哪些枪生效（武器 id）
+ * 按住多久才放大，免得点一下也放大。只有按住的方式看它
+ */
+holdDelayMs: number, 
+/**
+ * 哪些武器生效（武器 id）
  */
 weapons: Array<string>, perWeaponZoom: { [key in string]?: number }, 
 /**

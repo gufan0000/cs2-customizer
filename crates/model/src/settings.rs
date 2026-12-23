@@ -136,9 +136,15 @@ group!(GunSound {
 });
 group!(DuckTune { hold_ms: Option<u32> = None, to: Option<f32> = None });
 
+choice!(
+    /// 提示音的几组，各有各的开关
+    CueGroup { Death, LowHealth, Round, Bomb, Match, Grenade }
+);
 // 死亡、回合、C4、残血、投掷物这一页
 group!(Cues {
     on: bool = false,
+    /// 单独关掉的几组。选好的声音留着
+    off: Vec<CueGroup> = Default::default(),
     /// 被击杀
     death: Option<String> = None,
     death_duck: bool = false,
@@ -147,7 +153,8 @@ group!(Cues {
     /// 键是投掷物的武器 id
     grenades: BTreeMap<String, String> = Default::default(),
     low_health_below: u32 = 20,
-    low_health_every_ms: u32 = 5000,
+    /// 一直残血时隔多久再响；0 = 只响一次
+    low_health_every_ms: u32 = 0,
 });
 
 choice!(EffectPreset {
@@ -257,7 +264,9 @@ choice!(FlashStyle {
     Wave,
     Flicker,
     Spiral,
-    Particles
+    Particles,
+    Pulse,
+    Halo
 });
 choice!(Rotation {
     Random,
@@ -271,6 +280,7 @@ group!(Flash {
     style: FlashStyle = FlashStyle::Standard,
     fade_in: bool = false,
     fade_out: bool = true,
+    /// 正对着一颗闪光时多久退干净；只擦到一下的按比例更快
     fade_ms: u32 = 1400,
     /// 图片风格；空 = 不放图
     image: Option<String> = None,
@@ -334,7 +344,9 @@ group!(Magnifier {
     key: String = "mouse2".into(),
     second_key: Option<String> = None,
     trigger: HoldOrToggle = HoldOrToggle::Hold,
-    /// 哪些枪生效（武器 id）
+    /// 按住多久才放大，免得点一下也放大。只有按住的方式看它
+    hold_delay_ms: u32 = 0,
+    /// 哪些武器生效（武器 id）
     weapons: Vec<String> = Default::default(),
     per_weapon_zoom: BTreeMap<String, f32> = Default::default(),
     /// 画面中心微调，像素
@@ -410,10 +422,10 @@ group!(Music {
     /// 阵亡时换个音量；空 = 不换
     death_volume: Option<f32> = None,
     on_revive: OnRevive = OnRevive::Lower,
-    revive_volume: f32 = 0.4,
+    revive_volume: f32 = 0.2,
     fade: bool = true,
     fade_in_ms: u32 = 500,
-    fade_out_ms: u32 = 500,
+    fade_out_ms: u32 = 300,
     playlists: Vec<Playlist> = Default::default(),
     current: Option<String> = None,
     /// 换歌时在游戏角落里说一声
@@ -425,7 +437,7 @@ choice!(BoardMode { Replace, Mix, Auto });
 group!(Forward {
     on: bool = false,
     kill_sound: bool = true,
-    kill_voice: bool = false,
+    kill_voice: bool = true,
     gun_sound: bool = false,
     switch_sound: bool = false,
     reload_sound: bool = false,
@@ -436,11 +448,13 @@ group!(BoardSlot {
     name: String = String::new(),
     key: String = String::new(),
     path: String = String::new(),
-    volume: f32 = 0.8,
+    /// 0～2，1 是原来的大小
+    volume: f32 = 1.0,
 });
 group!(Soundboard {
     on: bool = false,
-    volume: f32 = 0.65,
+    /// 0～2，1 是原来的大小
+    volume: f32 = 1.0,
     mode: BoardMode = BoardMode::Replace,
     /// 自己也听到
     hear_self: bool = true,

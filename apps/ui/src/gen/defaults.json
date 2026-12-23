@@ -48,7 +48,8 @@
       "deathDuck": false,
       "grenades": {},
       "lowHealthBelow": 20,
-      "lowHealthEveryMs": 5000,
+      "lowHealthEveryMs": 0,
+      "off": [],
       "on": false,
       "styles": {}
     },
@@ -192,6 +193,7 @@
     },
     "magnifier": {
       "baseSens": 1.0,
+      "holdDelayMs": 0,
       "key": "mouse2",
       "offset": [
         0.0,
@@ -216,13 +218,13 @@
       "deathVolume": null,
       "fade": true,
       "fadeInMs": 500,
-      "fadeOutMs": 500,
+      "fadeOutMs": 300,
       "on": false,
       "onDeath": "play",
       "onRevive": "lower",
       "order": "sequence",
       "playlists": [],
-      "reviveVolume": 0.4000000059604645,
+      "reviveVolume": 0.20000000298023224,
       "showBar": true,
       "volume": 0.5
     },
@@ -237,7 +239,7 @@
         "death": false,
         "gunSound": false,
         "killSound": true,
-        "killVoice": false,
+        "killVoice": true,
         "on": false,
         "reloadSound": false,
         "switchSound": false
@@ -251,7 +253,7 @@
       "pttReleaseMs": 500,
       "slots": [],
       "stopKey": "F8",
-      "volume": 0.6499999761581421
+      "volume": 1.0
     },
     "switchSound": {
       "on": false,
