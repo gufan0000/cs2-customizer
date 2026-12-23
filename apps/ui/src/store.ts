@@ -12,7 +12,7 @@ import type { PageId, SetTab } from './catalog';
 export const s = reactive({}) as Settings;
 export const status = reactive({}) as Status;
 export const lib = reactive<Library>({ sounds: [], icons: [], flashImages: [] });
-export const ui = reactive({ ready: false, lost: false, name: '', version: '', page: 'home' as PageId, setTab: 'general' as SetTab, step: 1, menu: false, help: null as string | null, imported: null as LegacyReport | null, update: null as UpdateInfo | null, songSites: [] as string[], sampleSong: null as string | null, seek: null as Seek | null });
+export const ui = reactive({ ready: false, lost: false, name: '', version: '', page: 'home' as PageId, setTab: 'general' as SetTab, step: 1, menu: false, help: null as string | null, imported: null as LegacyReport | null, update: null as UpdateInfo | null, songSites: [] as string[], sampleSong: null as string | null, links: {} as Record<string, string>, seek: null as Seek | null });
 
 const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v));
 let rev = 0;
@@ -115,7 +115,7 @@ export async function start() {
   known = saved = JSON.stringify(s);
   ui.version = h.version;
   document.title = ui.name = h.name;
-  Object.assign(ui, { imported: h.imported, songSites: h.songSites, sampleSong: h.sampleSong });
+  Object.assign(ui, { imported: h.imported, songSites: h.songSites, sampleSong: h.sampleSong, links: h.links });
   ui.page = s.general.onboarded ? 'home' : 'guide';
   await refreshLib();
   ui.update = await call<UpdateInfo | null>({ cmd: 'updateInfo' }).catch(() => null);

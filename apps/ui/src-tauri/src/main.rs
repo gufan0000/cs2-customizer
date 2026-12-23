@@ -88,20 +88,26 @@ fn open_url(url: String) {
     }
 }
 
-/// `fan://localhost/icon/<风格>/<文件>`：击杀图标素材。文件在哪由核心说了算
+/// `fan://localhost/icon/<风格>/<文件>` 是击杀图标素材，`fan://localhost/flash/<名字>` 是闪光图。文件在哪由核心说了算
 fn asset(path: &str) -> Option<(Vec<u8>, &'static str)> {
     let mut parts = path.trim_start_matches('/').splitn(3, '/');
-    if parts.next() != Some("icon") {
-        return None;
-    }
-    let (style, name) = (unescape(parts.next()?)?, unescape(parts.next()?)?);
-    let mime = match name.rsplit_once('.')?.1 {
+    let call = match parts.next()? {
+        "icon" => model::Call::IconFile { style: unescape(parts.next()?)?, name: unescape(parts.next()?)? },
+        "flash" => model::Call::FlashFile { name: unescape(parts.next()?)? },
+        _ => return None,
+    };
+    let v = ask(&serde_json::to_string(&call).ok()?).ok()?;
+    let file = PathBuf::from(v.as_str()?);
+    let mime = match file.extension()?.to_str()?.to_ascii_lowercase().as_str() {
         "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "gif" => "image/gif",
         "json" => "application/json",
         _ => return None,
     };
-    let v = ask(&serde_json::to_string(&model::Call::IconFile { style, name }).ok()?).ok()?;
-    Some((std::fs::read(v.as_str()?).ok()?, mime))
+    Some((std::fs::read(file).ok()?, mime))
 }
 fn unescape(s: &str) -> Option<String> {
     let (b, mut out, mut i) = (s.as_bytes(), vec![], 0);

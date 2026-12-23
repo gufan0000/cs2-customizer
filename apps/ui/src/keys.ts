@@ -26,6 +26,7 @@ export function keyUses(): KeyUse[] {
   return [
     one('右键放大', s.magnifier, 'key', s.magnifier.on),
     one('右键放大（备用键）', s.magnifier, 'secondKey', s.magnifier.on),
+    one('换灵敏度借用的键', s.magnifier, 'syncKey', s.magnifier.on && s.magnifier.sensSync),
     one('切换持枪位置', s.viewmodel, 'cycleKey', s.viewmodel.on),
     ...s.viewmodel.presets.map(p => one(`持枪位置：${p.name}`, p, 'key', s.viewmodel.on)),
     one('自动换持枪位置', s.viewmodel, 'autoKey', s.viewmodel.on && s.viewmodel.auto),

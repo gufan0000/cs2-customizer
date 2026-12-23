@@ -3,10 +3,11 @@
 import { computed, onBeforeUnmount, ref } from 'vue';
 import { gameUse, keyName, readKey, readMouse, usedBy } from '../keys';
 const v = defineModel<string | null>({ required: true });
-const p = defineProps<{ label: string; clear?: boolean }>();
+/** shared：就是要和游戏用同一个键，不用提醒 */
+const p = defineProps<{ label: string; clear?: boolean; shared?: boolean }>();
 const wait = ref(false);
 const clash = computed(() => usedBy(v.value).filter(n => n !== p.label));
-const game = computed(() => (clash.value.length ? null : gameUse(v.value)));
+const game = computed(() => (clash.value.length || p.shared ? null : gameUse(v.value)));
 const stop = () => { wait.value = false; for (const t of ['keydown', 'pointerdown', 'contextmenu', 'click', 'auxclick']) removeEventListener(t, on, true); };
 function on(e: Event) {
   e.preventDefault();

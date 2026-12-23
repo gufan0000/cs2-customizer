@@ -1,5 +1,5 @@
-// 真点一遍主要操作：先 npm run dev，再 node tools/check.mjs <new|edit|reach|contrast|perf>。无窗口、静音。
-// new=新手路径和搜索，edit=修改与撤销，reach=好不好找、纯键盘，contrast=看不看得清，perf=静止时重画多少（单独跑，别和别的一起）
+// 真点一遍主要操作：先 npm run dev，再 node tools/check.mjs <new|edit|own|reach|contrast|perf>。无窗口、静音。
+// new=新手路径和搜索，edit=修改与撤销，own=自己做素材、摆位置、方案，reach=好不好找、纯键盘，contrast=看不看得清，perf=静止时重画多少（单独跑，别和别的一起）
 import { chromium } from 'playwright-core';
 
 const group = process.argv[2];
@@ -43,6 +43,76 @@ if (group !== 'new') {
 }
 
 const GROUPS = {
+  async own() {
+    const S = f => ev(f);
+    const go = async id => { await ev(id => __ui.go(id), id); await wait(250); };
+    await go('lib');
+    await ev(() => __ui.own(['C:/a/三杀.wav', 'C:/a/1.mp3', 'C:/a/headshot5.mp3']));
+    await wait(200);
+    ok('自己做一套：档位先猜好', (await p.$$eval('.mf select', l => l.map(e => e.value).join())) === '3,1,5h');
+    await p.click('.make .btn.go');
+    ok('没起名字会说一声', (await txt('.make [role=alert]')).includes('起个名字'));
+    await p.fill('[aria-label=这一套的名字]', '我的五杀');
+    await p.click('.make .btn.go');
+    await wait(300);
+    ok('做好就用上', await S(() => __ui.s.killSound.style === '我的五杀' && !document.querySelector('.make')));
+
+    await ev(() => __ui.take(['C:/a.zip']));
+    await wait(300);
+    await p.click('text=全部用上');
+    ok('装完全部用上', await S(() => __ui.s.killSound.style === '塑水' && __ui.s.killIcon.style === '默认'));
+    await p.click('text=装错了，删掉刚装的');
+    ok('删刚装的要再点一次', await p.isVisible('text=真的删掉'));
+    await p.click('text=真的删掉');
+    await wait(300);
+    ok('删完收起结果', !(await p.isVisible('.rep')));
+
+    await go('icon');
+    const box = await (await p.$('.place')).boundingBox();
+    await p.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await p.mouse.down();
+    await p.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.75, { steps: 4 });
+    await p.mouse.up();
+    ok('拖小屏幕摆图标', await S(() => { const l = __ui.s.killIcon.perStyle[__ui.s.killIcon.style] ?? __ui.s.killIcon.look; return Math.abs(l.x + 480) < 12 && Math.abs(l.y - 270) < 12; }));
+    await p.click('.fold:has-text("更多调整")');
+    await p.click('text=大小和位置改回默认');
+    ok('位置改回默认', await S(() => { const l = __ui.s.killIcon.perStyle[__ui.s.killIcon.style] ?? __ui.s.killIcon.look; return l.x === 0 && l.y === 130 && l.scale === 1; }));
+
+    await go('cues');
+    await ev(() => { __ui.s.cues.styles.roundWin = '号角'; });
+    await p.click('[role=switch][aria-label="回合"]');
+    ok('一组提示能单独关，选好的还在', await S(() => __ui.s.cues.off.includes('round') && __ui.s.cues.styles.roundWin === '号角'));
+
+    await go('hud');
+    const before = await S(() => JSON.stringify(__ui.s.hud.rules));
+    for (const n of ['干净', '热闹', '只管击杀', '只看局势']) {
+      await p.click(`.look .btn:text-is("${n}")`);
+      await wait(60);
+      ok(`血量变色「${n}」选中`, (await p.getAttribute(`.look .btn:text-is("${n}")`, 'aria-pressed')) === 'true');
+    }
+    await p.click('.look .btn:text-is("标准")');
+    ok('换回标准和原来一样', (await S(() => JSON.stringify(__ui.s.hud.rules.filter(r => r.on)))) === JSON.stringify(JSON.parse(before).filter(r => r.on)));
+
+    await ev(() => { __ui.s.viewmodel.presets = []; __ui.s.viewmodel.on = false; __ui.s.magnifier.weapons = []; __ui.s.magnifier.on = false; });
+    await p.click(sw('持枪位置'));
+    await p.click(sw('右键放大'));
+    ok('打开就能用：有位置、有枪', await S(() => __ui.s.viewmodel.presets.length === 3 && __ui.s.viewmodel.cycleKey === 'capslock' && __ui.s.magnifier.weapons.includes('ak47') && !__ui.s.magnifier.weapons.includes('knife')));
+
+    await go('crosshair');
+    await ev(() => { __ui.s.crosshair.shape = 'custom'; __ui.s.crosshair.custom = []; });
+    await wait(150);
+    await p.click('.draw rect >> nth=435');
+    ok('画板 30 格', await S(() => __ui.s.crosshair.custom.length === 30 && __ui.s.crosshair.custom.join('').includes('1')));
+
+    await ev(() => { __ui.go('set'); __ui.ui.setTab = 'backup'; });
+    await p.fill('form .txt.wide', '甲');
+    await p.click('text=存下来');
+    await p.click('.row .ic.sm');
+    await p.fill('.smenu .txt', '乙');
+    await p.click('.smenu .btn:text-is("改名")');
+    await wait(200);
+    ok('方案能改名', (await txt('.pane.list .row')).includes('乙'));
+  },
   async new() {
     ok('第一次打开先进引导', (await txt('.guide h1')) === '先连上 CS2');
     await p.click('.guide .go');

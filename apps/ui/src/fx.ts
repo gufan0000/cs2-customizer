@@ -16,7 +16,7 @@ export const css = (c, k = 1) => `rgba(${c.map(v => Math.round(v * 255)).join(',
 
 const FRAG = `#version 300 es
 precision highp float;
-uniform vec2 uRes,uC,uShake;uniform float uLive,uS0,uT,uDim,uEdge,uW,uZoom,uFlash,uReady,uAR;uniform vec3 uA,uB,uFc;uniform int uM;uniform vec4 uS[4];uniform sampler2D uI;out vec4 o;
+uniform vec2 uRes,uC,uShake;uniform float uFs,uLive,uS0,uT,uDim,uEdge,uW,uZoom,uFlash,uReady,uAR;uniform vec3 uA,uB,uFc;uniform int uM;uniform vec4 uS[4];uniform sampler2D uI;out vec4 o;
 float h1(float n){return fract(sin(n*127.1)*43758.5453);}
 vec2 h2(vec2 p){return fract(sin(vec2(dot(p,vec2(127.1,311.7)),dot(p,vec2(269.5,183.3))))*43758.5453);}
 float bub(vec2 p){vec2 q=p*24.+vec2(0.,-uT*.9),o=h2(floor(q));return step(.6,o.x)*(1.-smoothstep(0.,.05+.2*o.y,length(fract(q)-.5-(o-.5)*.4)));}
@@ -54,7 +54,14 @@ void main(){
  c+=(uA*.55+uB*.45)*ring*(.2+.35*E);
  // 文字区压暗
  c*=1.-.8*pow(smoothstep(.5,0.,uv.y),1.2)*(1.-uDim);c*=1.-.62*smoothstep(.86,1.,uv.y)*(1.-uDim);
- c=mix(c,uFc,uFlash);c+=(h2(gl_FragCoord.xy+fract(uT)).x-.5)*.022;
+ if(uFlash>.002){float r=length(p-uC),f=uFlash;vec3 v=uFc;int s=int(uFs);
+  if(s==1)f*=mix(.45,1.1,smoothstep(.05,.75,r));else if(s==2)v=mix(uFc,clamp(abs(fract(uT*.22+an+r*.3+vec3(0.,2./3.,1./3.))*6.-3.)-1.,0.,1.),.75);
+  else if(s==3)v=mix(uFc,vec3(1),.55*pow(fract(r*2.2-uT*.8),6.)*smoothstep(1.1,.1,r));else if(s==4)f*=.82+.18*sin(uT*15.);
+  else if(s==5)v=mix(uFc,vec3(1),.5*pow(.5+.5*cos((an*12.+uT*.5)*6.2831853),6.)*smoothstep(0.,.25,r)*smoothstep(1.,.3,r));
+  else if(s==6){vec2 q=p*26.+vec2(0.,-uT*2.),o2=h2(floor(q));v=mix(uFc,vec3(1),smoothstep(.16*o2.x+.04,0.,length(fract(q)-.25-o2*.5))*(.5+.5*sin(uT*5.+o2.y*40.)));}
+  else if(s==7)f*=.8+.2*sin(uT*5.);else if(s==8)f*=mix(1.15,.3,smoothstep(.02,.8,r));
+  c=mix(c,v,clamp(f,0.,1.));}
+ c+=(h2(gl_FragCoord.xy+fract(uT)).x-.5)*.022;
  o=vec4(max(c,vec3(.012,.011,.014)),1.);}`;
 
 export class Fx {
@@ -63,7 +70,7 @@ export class Fx {
     this.glc = glc; this.c2 = c2; this.x = c2.getContext('2d');
     const gl = this.gl = glc.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'low-power' });
     this.t0 = performance.now(); this.mode = 0; this.dim = this.dimTo = 0; this.edge = 0; this.w = .1; this.power = 1; this.zoom = this.zoomTo = 1;
-    this.live = 0; this.flash = 0; this.fc = [1, 1, 1]; this.sh = []; this.ps = []; this.shakeV = 0; this.c = [0, .1]; this.cAt = [.5, .4]; this.kAt = [.5, .5]; this.em = null; this.icon = ''; this.scale = 1; this.hold = 1500;
+    this.live = 0; this.flash = 0; this.fs = 0; this.fc = [1, 1, 1]; this.sh = []; this.ps = []; this.shakeV = 0; this.c = [0, .1]; this.cAt = [.5, .4]; this.kAt = [.5, .5]; this.em = null; this.icon = ''; this.scale = 1; this.hold = 1500;
     this.calm = matchMedia('(prefers-reduced-motion:reduce)').matches; this.ready = 0; this.last = 0;
     this.motes = Array.from({ length: 26 }, () => ({ x: Math.random(), y: Math.random(), z: .3 + Math.random() * .7, s: Math.random() * 6 }));
     if (gl) this.setup(gl);
@@ -75,7 +82,7 @@ export class Fx {
     const p = gl.createProgram(); gl.attachShader(p, mk(gl.VERTEX_SHADER, '#version 300 es\nvoid main(){vec2 v=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(v*2.-1.,0,1);}'));
     gl.attachShader(p, mk(gl.FRAGMENT_SHADER, FRAG)); gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p));
     gl.useProgram(p); gl.bindVertexArray(gl.createVertexArray()); this.u = n => gl.getUniformLocation(p, n); this.U = {};
-    for (const n of ['uLive', 'uS0', 'uRes', 'uC', 'uShake', 'uT', 'uDim', 'uEdge', 'uW', 'uZoom', 'uFlash', 'uReady', 'uAR', 'uA', 'uB', 'uFc', 'uM', 'uS']) this.U[n] = this.u(n);
+    for (const n of ['uFs', 'uLive', 'uS0', 'uRes', 'uC', 'uShake', 'uT', 'uDim', 'uEdge', 'uW', 'uZoom', 'uFlash', 'uReady', 'uAR', 'uA', 'uB', 'uFc', 'uM', 'uS']) this.U[n] = this.u(n);
     gl.bindTexture(gl.TEXTURE_2D, gl.createTexture()); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([20, 18, 22, 255]));
   }
   async load(src) {
@@ -111,7 +118,7 @@ export class Fx {
     if (opt.fx !== false) { this.edgeHit(n); this.burst(n); this.shock(.5 + n * .16); if (n >= 5) { setTimeout(() => { this.shock(1.1); this.edgeHit(5); this.burst(4); this.wake(); }, 260); } if (!this.calm) this.shakeV = .004 + n * .0022; }
     this.wake();
   }
-  blind(c, max, sec) { this.fc = c; this.flash = max; this.flashMax = max; this.flashSec = sec; this.flashT = 0; this.wake(); }
+  blind(c, max, sec, style = 0, rise = false) { this.fs = style; this.rise = rise; this.fc = c; this.flash = max; this.flashMax = max; this.flashSec = sec; this.flashT = 0; this.wake(); }
   scope(z) { this.zoomTo = z; this.wake(); }
   /* 循环：有动画 60 帧，静止时约 12 帧只走浮尘，藏到后台就停 */
   get busy() { return this.edge > .004 || this.live > 0 || this.sh.length || this.ps.length || this.em || this.flash > .003 || Math.abs(this.dim - this.dimTo) > .004 || Math.abs(this.zoom - this.zoomTo) > .003; }
@@ -123,13 +130,13 @@ export class Fx {
   step(dt) {
     this.dim += (this.dimTo - this.dim) * Math.min(1, dt * 8); this.zoom += (this.zoomTo - this.zoom) * Math.min(1, dt * 16); if (this.edge) { this.edgeT += dt; this.edge = this.edgeP * (this.edgeT < .38 ? 1 : Math.exp(-(this.edgeT - .38) * 3)); if (this.edge < .01) this.edge = 0; }
     this.live = this.em || this.edge > .3 ? Math.min(1, this.live + dt * 10) : this.live > .01 ? this.live * Math.exp(-dt * 2.4) : 0; this.shakeV *= Math.exp(-dt * 7); for (const s of this.sh) s.t += dt; this.sh = this.sh.filter(s => s.t < 1.5);
-    if (this.flash > .003) { this.flashT += dt; const h = .25; this.flash = this.flashT < h ? this.flashMax : this.flashMax * Math.max(0, 1 - (this.flashT - h) / this.flashSec) ** 1.6; } else this.flash = 0;
+    if (this.flash > .003) { this.flashT += dt; const h = .25; this.flash = this.flashT < h ? this.flashMax * (this.rise ? Math.min(1, this.flashT / .2) + .01 : 1) : this.flashMax * Math.max(0, 1 - (this.flashT - h) / this.flashSec) ** 1.6; } else this.flash = 0;
     for (const p of this.ps) { p.l += dt; const g = Math.exp(-dt * 2.6); p.vx *= g; p.vy *= g; p.vy += dt * (p.k === 'fire' ? -260 : p.k === 'toxic' ? 180 : p.k === 'frost' ? 60 : 340); if (p.k === 'bolt') { p.vx += (Math.random() - .5) * 260; p.vy += (Math.random() - .5) * 260; } p.x += p.vx * dt; p.y += p.vy * dt; }
     this.ps = this.ps.filter(p => p.l < p.m); if (this.em) { this.em.t += dt; if (this.em.t * 1000 > this.hold + 350) this.em = null; }
   }
   uni(t, w, h, o) {
     const gl = this.gl, U = this.U, f = EFFECTS[o.mode]; gl.viewport(0, 0, w, h); gl.uniform2f(U.uRes, w, h); gl.uniform2f(U.uC, o.c[0], o.c[1]); gl.uniform2f(U.uShake, o.sx, o.sy); gl.uniform1f(U.uT, t); gl.uniform1f(U.uDim, o.dim); gl.uniform1f(U.uEdge, o.edge); gl.uniform1f(U.uW, o.w);
-    gl.uniform1f(U.uZoom, o.zoom); gl.uniform1f(U.uLive, o.live); gl.uniform1f(U.uFlash, o.flash); gl.uniform1f(U.uReady, this.ready); const A = this.ar || 1.78, ar = w / h, cx = o.c[0] + ar / 2, cy = .5 - o.c[1]; gl.uniform1f(U.uAR, A); gl.uniform1f(U.uS0, 1.03 * Math.max(cy / .484, (1 - cy) / .516, cx / (.358 * A), (ar - cx) / (.642 * A))); gl.uniform3fv(U.uA, f.a); gl.uniform3fv(U.uB, f.b); gl.uniform3fv(U.uFc, this.fc); gl.uniform1i(U.uM, o.mode);
+    gl.uniform1f(U.uZoom, o.zoom); gl.uniform1f(U.uLive, o.live); gl.uniform1f(U.uFlash, o.flash); gl.uniform1f(U.uFs, this.fs); gl.uniform1f(U.uReady, this.ready); const A = this.ar || 1.78, ar = w / h, cx = o.c[0] + ar / 2, cy = .5 - o.c[1]; gl.uniform1f(U.uAR, A); gl.uniform1f(U.uS0, 1.03 * Math.max(cy / .484, (1 - cy) / .516, cx / (.358 * A), (ar - cx) / (.642 * A))); gl.uniform3fv(U.uA, f.a); gl.uniform3fv(U.uB, f.b); gl.uniform3fv(U.uFc, this.fc); gl.uniform1i(U.uM, o.mode);
     const s = new Float32Array(16); o.sh.forEach((k, i) => s.set([k.x, k.y, k.t, k.s], i * 4)); gl.uniform4fv(U.uS, s); gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
   draw(t) {
@@ -146,10 +153,10 @@ export class Fx {
     x.globalCompositeOperation = 'source-over';
   }
   /* 击杀图标。t 传 9 就是定格 */
-  emblem(x, n, t, al, sc, f, head, style = this.icon) {
+  emblem(x, n, t, al, sc, f, head, style = this.icon, exact = false) {
     if (style) {
-      const still = t === 9, s = sheet(style, n, head, () => this.wake(), still); if (!s) return;
-      const i = still ? Math.floor(s.frames * .6) : Math.min(s.frames - 1, Math.floor(t * (this.fps || s.fps))), k = (still ? Math.min(340 / s.w, 300 / s.h) : 1) * sc;
+      const still = t === 9, s = sheet(style, n, head, () => this.wake(), still && !exact); if (!s) return;
+      const i = still ? Math.floor(s.frames * .6) : Math.min(s.frames - 1, Math.floor(t * (this.fps || s.fps))), k = (still ? Math.min(340 / s.w, 300 / s.h) : 350 / s.w) * sc;
       x.globalCompositeOperation = 'source-over'; x.globalAlpha = al; x.drawImage(s.img, (i % s.cols) * s.w, Math.floor(i / s.cols) * s.h, s.w, s.h, -s.w * k / 2, -s.h * k / 2, s.w * k, s.h * k); x.globalAlpha = 1; return;
     }
     const E = v => 1 - (1 - Math.min(1, Math.max(0, v))) ** 4, land = E(t / .2), five = n >= 5, spin = five ? (1 - E(t / .9)) * -2.6 : (1 - E(t / .5)) * -.5, k = sc * (1 + .16 * Math.exp(-t * 9) * Math.cos(t * 30));
@@ -183,7 +190,7 @@ export class Fx {
   }
   /* 缩略图：同一套着色器定格 */
   thumb(i, cv, t = 3.3) { if (!this.gl) return; const g = this.glc, w = g.width, h = g.height; g.width = cv.width; g.height = cv.height; this.uni(t, cv.width, cv.height, { mode: i, c: [0, 0], sx: 0, sy: 0, dim: .18, edge: 1.05, live: 1, w: .12, zoom: 1, flash: 0, sh: [] }); cv.getContext('2d').drawImage(g, 0, 0); g.width = w; g.height = h; }
-  badge(cv, n, style, i = this.mode) { const x = cv.getContext('2d'), d = this.d; x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, cv.width, cv.height); x.save(); x.translate(cv.width / 2, cv.height / 2); this.d = 1; this.emblem(x, n, 9, 1, cv.height / 370, EFFECTS[i], false, style); this.d = d; x.restore(); }
+  badge(cv, n, style, i = this.mode, head = false, exact = false) { const x = cv.getContext('2d'), d = this.d; x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, cv.width, cv.height); x.save(); x.translate(cv.width / 2, cv.height / 2); this.d = 1; this.emblem(x, n, 9, 1, cv.height / 370, EFFECTS[i], head, style, exact); this.d = d; x.restore(); }
 }
 
 function backdrop() {

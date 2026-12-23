@@ -31,6 +31,17 @@ const CASES = [
   ['set-check', '&broken', 'set', p => p.evaluate(() => (__ui.ui.setTab = 'check'))],
   ['imported', '&imported', 'home'],
   ['newer', '&newer', 'set'],
+  ['full', '&full', 'icon'],
+  ['cross-code', '', 'crosshair', async p => { await p.click('text=贴分享码'); await p.fill('[aria-label=准心分享码]', 'CSGO-AAAAA-AAAAA-AAAAA-AAAAA-AAAAA'); await p.click('text=用这个'); }],
+  ['icon-grid', '', 'icon', async p => { await p.click('.icons button:has-text("默认")'); await p.click('.fold:has-text("自己做图标")'); await p.evaluate(() => document.querySelector('.ig').scrollIntoView({ block: 'start' })); }],
+  ['make', '', 'lib', async p => { await p.click('text=用自己的声音做一套'); await p.evaluate(() => __ui.own(['C:/a/1 开门红.mp3', 'C:/a/三杀.wav', 'C:/a/headshot5.mp3'])); }],
+  ['make-cue', '', 'cues', async p => { await p.click('.wrap > .bar .btn'); await p.evaluate(() => __ui.own(['C:/a/下包了.mp3'])); }],
+  ['report', '', 'lib', p => p.evaluate(() => __ui.take(['C:/a.zip']))],
+  ['tile-menu', '', 'lib', p => p.click('.tile .ic >> nth=0')],
+  ['snap-menu', '', 'set', async p => { await p.evaluate(() => (__ui.ui.setTab = 'backup')); await p.fill('form .txt.wide', '上分用'); await p.click('text=存下来'); await p.click('.row .ic.sm'); }],
+  ['lost', '', 'kill', p => p.evaluate(() => { __ui.s.killSound.perWeapon = { ak47: '没了', awp: '没了' }; })],
+  ['view-on', '', 'view', p => p.click('.hd .sw')],
+  ['flash-more', '', 'flash', async p => { for (const f of await p.$$('.fold')) await f.click(); await p.evaluate(() => { __ui.s.flash.image = '猫'; document.querySelector('.look .pane').scrollTop = 9999; }); }],
   ['many', '', 'kill', p => p.evaluate(() => { __ui.lib.sounds = Array.from({ length: 80 }, (_, i) => ({ ...__ui.lib.sounds[0], name: `素材包 ${i} 名字比较长的那种` })); })],
 ];
 const want = process.argv.slice(2);

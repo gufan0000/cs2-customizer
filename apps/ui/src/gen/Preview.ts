@@ -2,4 +2,4 @@
 import type { Cue } from "./Cue";
 import type { SoundKind } from "./SoundKind";
 
-export type Preview = { "type": "kill", streak: number, headshot: boolean, weapon: string | null, } | { "type": "sound", kind: SoundKind, style: string, weapon: string | null, level: number, } | { "type": "cue", cue: Cue, style: string, } | { "type": "test" } | { "type": "screen", streak: number, headshot: boolean, } | { "type": "flash", ms: number, } | { "type": "hint" } | { "type": "aim" };
+export type Preview = { "type": "kill", streak: number, headshot: boolean, weapon: string | null, } | { "type": "sound", kind: SoundKind, style: string, weapon: string | null, level: number, } | { "type": "cue", cue: Cue, style: string, } | { "type": "test" } | { "type": "screen", streak: number, headshot: boolean, } | { "type": "flash", ms: number, } | { "type": "hint" } | { "type": "aim" } | { "type": "file", path: string, };

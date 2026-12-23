@@ -6,6 +6,7 @@ import { msg, s, start, ui, undo } from './store';
 import { EFFECTS, css } from './fx';
 import { effectAt, kill, stage, stopShow, visible } from './stage';
 import { inApp } from './core';
+import { hush } from './sound';
 import { box, take } from './take';
 import Stage from './Stage.vue';
 import Top from './Top.vue';
@@ -48,7 +49,7 @@ watchEffect(() => {
   r.setProperty('--on', f.a[0] * 0.3 + f.a[1] * 0.6 + f.a[2] * 0.1 > 0.34 ? '#0a090c' : '#fff');
   document.body.className = [s.general.bigText && 'bigtxt', ui.page === 'guide' && 'guiding', stage.show && 'show', ui.menu && 'menu'].filter(Boolean).join(' ');
 });
-watch(() => ui.page, () => { stopShow(); main.value?.scrollTo(0, 0); });
+watch(() => ui.page, () => { hush(); stopShow(); main.value?.scrollTo(0, 0); });
 // 从搜索跳过来的：滚到那一项，亮一下
 watch(() => ui.seek, async k => {
   if (!k) return;

@@ -48,19 +48,22 @@ let newer: UpdateInfo = { version: q.has('newer') ? '3.1.0' : null, notes: q.has
 export async function call(c: Call): Promise<unknown> {
   log.push(c);
   switch (c.cmd) {
-    case 'hello': return { name: q.has('open') ? 'CS2 Customizer' : '帆派助手', version: '开发预览', songSites: q.has('open') ? [] : ['网易云', '酷狗', 'B 站'], sampleSong: q.has('open') ? null : 'https://sample', rev, settings: structuredClone(settings), imported: q.has('imported') ? { settings: 214, kept: [], notes: ['「死亡音效」原来那套素材不见了，先换成不出声'] } : null, status: { game: { connected: !q.has('off'), map: null, mode: null, phase: 'none', round: 0, team: null, alive: true, spectating: false, health: 100, weapon: null, weaponClass: null, streak: 0, bombPlanted: false, inMenu: true }, gameRunning: true, gameDir: q.has('nogame') ? null : 'D:\\Steam\\steamapps\\common\\Counter-Strike Global Offensive', gameFilesOk: true, gameNeedsRestart: false, outputDevice: '耳机', gsiPort: 3000 } };
+    case 'hello': return { name: q.has('open') ? 'CS2 Customizer' : '帆派助手', version: '开发预览', songSites: q.has('open') ? [] : ['网易云', '酷狗', 'B 站'], sampleSong: q.has('open') ? null : 'https://sample', links: q.has('open') ? { source: 'https://example.com' } : { site: 'https://example.com', community: 'https://example.com', qq: '123456789', video: 'https://example.com', source: 'https://example.com' }, rev, settings: structuredClone(settings), imported: q.has('imported') ? { settings: 214, kept: [], notes: ['「死亡音效」原来那套素材不见了，先换成不出声'] } : null, status: { game: { connected: !q.has('off'), map: null, mode: null, phase: 'none', round: 0, team: null, alive: true, spectating: false, health: 100, weapon: null, weaponClass: null, streak: 0, bombPlanted: false, inMenu: true }, gameRunning: true, gameDir: q.has('nogame') ? null : 'D:\\Steam\\steamapps\\common\\Counter-Strike Global Offensive', gameFilesOk: true, gameNeedsRestart: false, exclusiveFullscreen: q.has('full'), outputDevice: '耳机', gsiPort: 3000 } };
     case 'setSettings': if (c.base !== rev) throw '设置刚在别处改过，已经换成最新的'; put(structuredClone(c.settings)); return rev;
     case 'library': return library;
     case 'preview': { const w = c.what; if (w.type === 'kill') { if (settings.killSound.on && settings.killSound.style) void sound(settings.killSound.style, w.streak, settings.volume.master * settings.volume.killSound).catch(() => {}); } else if (w.type === 'sound') void sound(w.style, w.level, settings.volume.master).catch(() => {}); return null; }
     case 'peaks': return peaks(c.style, [1, 2, 3, 4, 5]);
-    case 'import': return { done: ['击杀音效：塑水'], skipped: ['说明.txt：不是声音也不是图片'] };
+    case 'import': return { done: ['击杀音效：塑水'], skipped: ['说明.txt：不是声音也不是图片'], styles: [{ shelf: { type: 'sound', kind: 'kill' }, name: '塑水', weapons: [] }, { shelf: { type: 'icon' }, name: '默认', weapons: [] }], loose: [] };
+    case 'makeStyle': library.sounds.push(p(c.make.kind, c.make.name, { weapon: c.make.weapon, levels: c.make.files.flatMap(f => f.level ?? []), cues: c.make.files.flatMap(f => f.cue ?? []) })); return { shelf: { type: 'sound', kind: c.make.kind }, name: c.make.name, weapons: c.make.weapon ? [c.make.weapon] : [] };
+    case 'iconInfo': return [1, 2, 3, 4, 5].map(level => ({ slot: { level, headshot: false }, frames: 40, ms: 2000 }));
+    case 'renameSnapshot': { const x = snaps.find(y => y.info.id === c.id); if (x) x.info.name = c.name; return null; }
     case 'snapshots': return snaps.map(x => x.info);
     case 'takeSnapshot': return snap(c.name, false);
     case 'restoreSnapshot': { const x = snaps.find(y => y.info.id === c.id); if (!x) throw '这一份不见了'; snap('恢复之前', true); put(JSON.parse(x.body)); emit({ type: 'settings', rev, settings: structuredClone(settings) }); return rev; }
     case 'deleteSnapshot': snaps = snaps.filter(x => x.info.id !== c.id); return null;
     case 'diagnose': return { checks: q.has('broken') ? [{ id: 'files', ok: false, now: '放在游戏里的文件不见了，所以收不到游戏数据。' }] : [{ id: 'files', ok: true, now: '' }] };
     case 'recent': return [{ at: Date.now() - 5000, what: '双杀（AK-47）', result: '放了「塑水」', played: true }, { at: Date.now() - 9000, what: '一杀（AWP）', result: '没放：总音量是 0', played: false }];
-    case 'readCrosshair': if (!c.code.startsWith('CSGO-')) throw '剪贴板里不是准心分享码。先在游戏或网页上复制，再点这里'; return { ...settings.crosshair, size: 6, gap: 2, color: '#43e8ff' };
+    case 'readCrosshair': if (!c.code.startsWith('CSGO-')) throw '剪贴板里不是准心分享码。先在游戏或网页上复制，再点这里'; return { crosshair: { ...settings.crosshair, size: 6, gap: 2, color: '#43e8ff' }, notes: ['码里的准心会跟着后坐力动，这里画出来是不动的。'] };
     case 'shareCrosshair': return 'CSGO-AAAAA-AAAAA-AAAAA-AAAAA-AAAAA';
     case 'microphones': return ['麦克风（USB 声卡）'];
     case 'importKit': return snap('朋友的方案', false);

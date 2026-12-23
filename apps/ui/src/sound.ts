@@ -11,6 +11,8 @@ export function play(what: Preview) {
   if (what.type === 'sound') Object.assign(head, { key: what.kind + what.style, level: what.level, at: performance.now() });
   void call({ cmd: 'preview', what }).catch(e => toast(typeof e === 'string' ? e : '这一声放不出来'));
 }
+/** 长的声音不用等它放完：换页、收起面板时停掉 */
+export const hush = () => void call({ cmd: 'stopPreview' }).catch(() => {});
 export const styles = (kind: SoundKind, weapon?: string) => [...new Set(lib.sounds.filter(p => p.kind === kind && (!weapon || !p.weapon || p.weapon === weapon)).map(p => p.name))];
 const peaks = new Map<string, Promise<number[][]>>();
 export function curve(kind: SoundKind, style: string, weapon: string | null) {

@@ -2,7 +2,8 @@
 import { reactive } from 'vue';
 import { call } from './core';
 import { EFFECTS, Fx } from './fx';
-import { s, ui } from './store';
+import type { Preview } from './gen/Preview';
+import { flush, s, toast, ui } from './store';
 import { STAGE } from './catalog';
 
 export let fx: Fx;
@@ -48,6 +49,12 @@ export function stopShow() {
   run = [];
   if (stage.show) stage.show = false;
 }
-export const blind = () => fx.blind(hex(s.flash.color), s.flash.opacity, s.flash.fadeMs / 1000);
+const FLASHES = ['standard', 'blur', 'rainbow', 'wave', 'flicker', 'spiral', 'particles', 'pulse', 'halo'];
+export const blind = () => fx.blind(hex(s.flash.color), s.flash.opacity, s.flash.fadeOut ? s.flash.fadeMs / 1000 : 0.01, FLASHES.indexOf(s.flash.style), s.flash.fadeIn);
+/** 在桌面上真放一次，用的就是进游戏那一套画面 */
+export async function real(what: Preview) {
+  await flush();
+  await call({ cmd: 'preview', what }).catch(e => toast(typeof e === 'string' ? e : '没放出来，把软件退出再打开试试'));
+}
 export function scope(on: boolean) { fx.scope(on ? s.magnifier.zoom : 1); }
 export const visible = () => STAGE.includes(ui.page);
