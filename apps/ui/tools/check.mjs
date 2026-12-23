@@ -75,7 +75,7 @@ const GROUPS = {
     await fix();
     ok('准心关着：一键打开', await ev(() => __ui.s.crosshair.on));
 
-    const WANT = { 没声音: '没声音', 没反应: '帮我查问题', 游戏里看不到特效: '没特效', 准星: '准心', 声音太大: '总音量', 烟雾弹: '道具瞄点', 刺眼: '闪光弹变色', 换子弹: '切枪换弹声', 放大镜: '右键放大', 还原: '备份和恢复', 热键: '快捷键', 左手: '持枪位置', 杀人声音: '击杀音效', 抖音: '阵亡后刷视频', 麦克风: '按键放声音', 自启: '开机启动', 掉帧: '游戏变卡', 死斗模式: '死斗怎么算连杀' };
+    const WANT = { 没声音: '没声音', 没反应: '帮我查问题', 游戏里看不到特效: '没特效', 准星: '准心', 声音太大: '总音量', 烟雾弹: '道具瞄点', 刺眼: '闪光弹变色', 换子弹: '切枪换弹声', 放大镜: '右键放大', 还原: '备份和恢复', 热键: '快捷键', 左手: '持枪位置', 杀人声音: '击杀音效', 抖音: '阵亡后刷视频', 麦克风: '你的麦克风', 自启: '开机启动', 掉帧: '游戏变卡', 死斗模式: '死斗怎么算连杀' };
     for (const [q, w] of Object.entries(WANT)) {
       const t = await find(q);
       ok(`搜「${q}」第一条对`, t[0] === w, t.slice(0, 3).join('、'));
@@ -103,6 +103,33 @@ const GROUPS = {
   },
 
   async edit() {
+    // 名字不同的一系列枪声：一张卡，各枪各配各的
+    await ev(() => {
+      const f = (name, weapon, files = 1) => ({ kind: 'gun', name, weapon, levels: [], headshot: false, files, cues: [] });
+      __ui.keep = [...__ui.lib.sounds];
+      __ui.lib.sounds.push(f('离子AK', 'ak47', 7), f('离子AK', 'm4a1'), f('离子战神', 'negev'), f('离子大狙', 'awp'), f('离子大狙2', 'awp'));
+      __ui.status.troubles = ['duck'];
+      __ui.go('gun');
+    });
+    await wait(150);
+    const card = p.locator('.packs button', { hasText: '离子 系列 · 4 把枪' });
+    ok('一系列只占一张卡', (await card.count()) === 1 && !(await p.$$eval('.packs b', l => l.some(e => e.textContent === '离子大狙'))));
+    await card.click();
+    ok('各枪配上自己那一个', await ev(() => { const g = __ui.s.gunSound; return g.style === '离子AK' && g.perWeapon.negev === '离子战神' && g.perWeapon.awp === '离子大狙' && !('ak47' in g.perWeapon); }));
+    ok('选中后卡片点亮', (await card.getAttribute('aria-pressed')) === 'true');
+    ok('超过 5 个取样会说明', (await txt('.wrap')).includes('有 7 个声音'));
+    ok('压不住原声会说出来', (await txt('[role=alert]')).includes('压不下去'));
+    if (process.argv[3]) await p.screenshot({ path: process.argv[3] });
+    await p.click('.packs .mutep');
+    ok('换回原声不留尾巴', await ev(() => __ui.s.gunSound.style === null && !Object.values(__ui.s.gunSound.perWeapon).some(n => n?.startsWith('离子'))));
+    await p.keyboard.press('Control+z');
+    await p.keyboard.press('Control+z');
+    await ev(() => { __ui.lib.sounds.splice(0, 999, ...__ui.keep); __ui.status.troubles = []; __ui.go('swap'); });
+    await wait(150);
+    await p.click('.gun:text-is("烟雾弹")');
+    ok('雷能单独设切枪声', (await txt('.now b')) === '烟雾弹');
+    await ev(() => __ui.go('home'));
+    await wait(150);
     await p.keyboard.press('4');
     await wait(80);
     ok('按 4 出四杀', await ev(() => __ui.stage.shout === '四杀' && __ui.fx.em?.n === 4));

@@ -414,10 +414,12 @@ pub fn startup_args(home: &str) -> bool {
         // 已经又开了一份的话，它启动时还原过了，现在的记录是它的
         if wait_process(pid, INFINITE)
             && !crate::pipe::running(home)
-            && journal.is_file()
             && env::var_os("FANPAI_CORE_TEST").is_none()
         {
-            audio::recover_ducking(&journal);
+            crate::game::recover_hud(Path::new(&dir), pid, || crate::pipe::running(home));
+            if journal.is_file() && !crate::pipe::running(home) {
+                audio::recover_ducking(&journal);
+            }
         }
     }
     false

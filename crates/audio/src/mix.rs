@@ -16,7 +16,7 @@ pub enum Group {
 use Group::*;
 pub(crate) const N: usize = 9;
 // 表中额外打断的组；所有组内都是最新请求胜出，普通击杀与爆头均走 Kill。
-pub(crate) const INTERRUPTS: [&[Group]; N] = [
+pub const INTERRUPTS: [&[Group]; N] = [
     &[],
     &[],
     &[Reload, Switch],

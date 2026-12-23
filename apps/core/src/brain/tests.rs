@@ -172,6 +172,7 @@ fn shot_spacing_and_duck() {
 #[test]
 fn weapon_and_cue_routes_are_preloaded() {
     let mut b = fixture();
+    assert!(b.held_paths("ak47")[0].ends_with("gun_sounds/ak47/G/a.wav"));
     let paths = b.paths();
     for (e, k) in [
         (

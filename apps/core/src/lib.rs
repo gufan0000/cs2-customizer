@@ -52,6 +52,8 @@ enum Msg {
     Update(update::Info),
     Fetching(u8),
     Show,
+    AudioChanged,
+    Loaded(sound::Request, std::sync::Weak<audio::Clip>),
     /// 哪个界面进程，是不是自己崩掉的
     UiExit(u32, bool),
     Quit,
@@ -136,6 +138,8 @@ struct Core {
     recent: VecDeque<LogLine>,
     port_pending: bool,
     guarded: bool,
+    hud_guard: Option<(PathBuf, u8)>,
+    keys_at: Option<u64>,
 }
 fn config(s: &Settings) -> EngineConfig {
     EngineConfig {
@@ -168,8 +172,20 @@ fn resets_video(event: &GameEvent) -> bool {
             }
     )
 }
+fn troubles(files: bool, keys: bool, duck: bool) -> Vec<Trouble> {
+    [
+        (files, Trouble::GameFiles),
+        (keys, Trouble::Keys),
+        (duck, Trouble::Duck),
+    ]
+    .into_iter()
+    .filter_map(|(bad, t)| bad.then_some(t))
+    .collect()
+}
 fn needs_guard(s: &Settings) -> bool {
-    s.gun_sound.on && s.gun_sound.duck || s.cues.on && s.cues.death_duck
+    s.gun_sound.on && s.gun_sound.duck
+        || s.cues.on && s.cues.death_duck
+        || s.hud.on && s.hud.rules_on
 }
 fn due(at: Option<u64>, now: u64) -> bool {
     at.is_some_and(|t| t <= now)
@@ -184,6 +200,36 @@ impl Core {
             }
         }
     }
+    fn guard_hud(&mut self) {
+        let h = &self.brain.s.hud;
+        if self.test {
+            return;
+        }
+        if self
+            .hud_guard
+            .as_ref()
+            .is_some_and(|(dir, _)| Some(dir.as_path()) != self.game.dir())
+        {
+            game::recover_hud(&self.data.dir, std::process::id(), || false);
+            self.hud_guard = None;
+        }
+        if self.hud_guard.is_none() && (!h.on || !h.rules_on) {
+            return;
+        }
+        let Some(game) = self.game.dir() else { return };
+        if self
+            .hud_guard
+            .as_ref()
+            .is_some_and(|(dir, base)| dir == game && *base == h.base)
+        {
+            return;
+        }
+        if game::arm_hud(&self.data.dir, game, h.base).is_ok() {
+            self.hud_guard = Some((game.to_owned(), h.base));
+        } else {
+            log(&self.data.dir, "hud_guard_failed")
+        }
+    }
     fn push(&mut self, p: impl serde::Serialize) {
         if self.listeners.is_empty() {
             return;
@@ -192,6 +238,11 @@ impl Core {
         self.listeners.retain(|s| s.push(&line));
     }
     fn status(&mut self, now: u64) {
+        self.game.status.troubles = troubles(
+            self.game.files_failed(),
+            self.tools.keys_failed,
+            self.audio.duck_failed(),
+        );
         self.game.status.game.clone_from(self.engine.state());
         self.game.status.output_device = self.audio.name();
         self.status_at = None;
@@ -260,10 +311,13 @@ impl Core {
         if !self.extras.follow(s) {
             log(&self.data.dir, "extras_failed")
         }
+        self.guard_hud();
         self.states();
     }
     fn states(&mut self) {
         let st = self.engine.state();
+        self.audio
+            .follow(&self.brain, st, self.game.status.game_running);
         self.tools.state(st);
         self.extras.state(st);
     }
@@ -446,6 +500,7 @@ impl Core {
                             }
                             done.push(format!("{k}放了「{style}」"))
                         }
+                        Err("pending") if preview => (),
                         Err(e) => failed.push(format!("{k}没放：{}", words::why(e))),
                     }
                 }
@@ -478,7 +533,7 @@ impl Core {
                         Err(e) => self.record("换了地图".into(), format!("没换成方案：{e}"), false),
                     }
                 }
-                Action::Preload => self.audio.preload(self.brain.paths()),
+                Action::Preload => self.audio.preload(&self.brain),
             }
         }
         let played = !done.is_empty();
@@ -634,7 +689,7 @@ impl Core {
         self.audio.normalize(s.volume.normalize);
         self.brain.s = s.clone();
         self.guard();
-        self.audio.preload(self.brain.paths());
+        self.audio.preload(&self.brain);
         self.look();
         self.tools();
         if tools::swing_key(&self.brain.s).is_none() {
@@ -815,6 +870,9 @@ impl Core {
             Call::Preview { what } => {
                 self.audio.stop_preview();
                 if matches!(what, Preview::Screen) {
+                    if self.screen.is_none() {
+                        return Err(words::NO_SCREEN.into());
+                    }
                     self.draw(Show::Kill {
                         streak: 5,
                         headshot: false,
@@ -876,7 +934,8 @@ impl Core {
                 Ok(Value::Null)
             }
             Call::RepairGame => {
-                self.game.repair(&self.brain.s)?;
+                self.game.repair(&self.brain.s, now)?;
+                self.guard_hud();
                 Ok(Value::Null)
             }
             Call::Diagnose => {
@@ -1052,6 +1111,18 @@ impl Core {
                 info: words::update(i),
             }),
             Msg::Fetching(percent) => self.push(Push::Fetching { percent }),
+            Msg::Loaded(r, clip) => {
+                let (kind, gain) = (r.sound.kind, r.sound.gain);
+                if let Some(clip) = self.audio.loaded(r, clip, Instant::now()) {
+                    if let Some(b) = self
+                        .extras
+                        .board()
+                        .filter(|_| heard(&self.brain.s.soundboard.forward, kind))
+                    {
+                        b.forward(clip, gain)
+                    }
+                }
+            }
             Msg::Show => self.show(),
             Msg::UiExit(pid, broken) if self.ui.as_ref().is_some_and(|u| u.pid == pid) => {
                 let ui = self.ui.take().unwrap();
@@ -1073,7 +1144,7 @@ impl Core {
             Msg::LibraryChanged(lib) => {
                 self.brain.lib = *lib;
                 self.look();
-                self.audio.preload(self.brain.paths());
+                self.audio.preload(&self.brain);
                 self.push(Push::LibraryChanged)
             }
             Msg::Restyled(shelf, from, to, lib) => {
@@ -1087,14 +1158,14 @@ impl Core {
                     self.push(Push::Say { text })
                 }
                 self.look();
-                self.audio.preload(self.brain.paths());
+                self.audio.preload(&self.brain);
                 self.push(Push::LibraryChanged)
             }
             Msg::Probe(running, dir, admin) => {
                 self.game.probed(running, dir, admin, &self.brain.s);
                 self.tools();
                 if std::mem::take(&mut self.port_pending)
-                    && self.game.port_changed(&self.brain.s).is_err()
+                    && self.game.port_changed(&self.brain.s, now).is_err()
                 {
                     log(&self.data.dir, "port_failed")
                 }
@@ -1128,9 +1199,10 @@ impl Core {
             self.game.color(text, now)
         }
         if due(self.game.hud_at, now) {
+            self.guard_hud();
             self.game.write_color(now)
         }
-        if due(self.game.repair_at, now) && self.game.repair(&self.brain.s).is_err() {
+        if due(self.game.repair_at, now) && self.game.repair(&self.brain.s, now).is_err() {
             log(&self.data.dir, "repair_failed")
         }
         if let Some(ui) = &mut self.ui {
@@ -1138,6 +1210,20 @@ impl Core {
                 ui.closing = None;
                 ui.terminate()
             }
+        }
+        let h = &self.brain.s.hud;
+        if self.hud_guard.is_some() && (!h.on || !h.rules_on) && self.game.hud_at.is_none() {
+            game::disarm_hud(&self.data.dir, std::process::id());
+            self.hud_guard = None;
+        }
+        if due(self.keys_at, now) {
+            self.tools.watch(&self.brain.s, self.aim.picking());
+            self.keys_at = None;
+        }
+        if self.tools.keys_failed {
+            self.keys_at.get_or_insert(now + 5000);
+        } else {
+            self.keys_at = None;
         }
         self.status(now);
     }
@@ -1150,6 +1236,7 @@ impl Core {
             self.game.hud_at,
             self.game.repair_at,
             self.status_at,
+            self.keys_at,
             self.ui.as_ref().and_then(|u| u.closing),
         ]
         .into_iter()
@@ -1189,6 +1276,9 @@ impl Core {
         self.game
             .color(format!("cl_hud_color {}\n", self.brain.s.hud.base), now());
         self.game.write_color(now());
+        if self.hud_guard.is_some() && self.game.hud_at.is_none() {
+            game::disarm_hud(&self.data.dir, std::process::id())
+        }
         drop(self.tools);
         drop(self.screen);
         drop(self.audio);
@@ -1236,7 +1326,7 @@ fn start(parts: Parts) -> Result<(), Box<dyn std::error::Error>> {
     };
     let mut data = Data::open(dir, old)?;
     log(&data.dir, "start");
-    let audio = sound::Output::start(&data.dir, test);
+    let audio = sound::Output::start(&data.dir, test, bus.clone());
     let mut s = data.store.get().1.clone();
     if s.general.autostart && !test {
         // 软件换过位置、或者是从旧版升上来的，自启那一条还指着老地方
@@ -1251,7 +1341,7 @@ fn start(parts: Parts) -> Result<(), Box<dyn std::error::Error>> {
     let mut game = game::Game::new(fixed, &s);
     game.probe(&bus, &s);
     if test && port_pending {
-        game.port_changed(&s)?
+        game.port_changed(&s, 0)?
     }
     let server = Receiver::start(listener, bus.clone());
     let mut roots = vec![data.dir.join("library")];
@@ -1297,7 +1387,7 @@ fn start(parts: Parts) -> Result<(), Box<dyn std::error::Error>> {
     let hud = cfg::HudRuntime::new(&s.hud);
     audio.normalize(s.volume.normalize);
     let brain = Brain::new(s, lib, SystemTime::UNIX_EPOCH.elapsed()?.as_nanos() as u64);
-    audio.preload(brain.paths());
+    audio.preload(&brain);
     let tools = tools::Tools::new((!test).then(|| bus.clone()));
     let aim = aim::Aim::new(&data.dir);
     let extras = extras::Extras::new(data.dir.clone(), (!test).then(|| bus.clone()));
@@ -1343,6 +1433,8 @@ fn start(parts: Parts) -> Result<(), Box<dyn std::error::Error>> {
         recent: VecDeque::new(),
         port_pending,
         guarded: false,
+        hud_guard: None,
+        keys_at: None,
     };
     core.guard();
     core.look();
@@ -1402,10 +1494,25 @@ pub fn run(parts: Parts) {
 mod tests {
     use super::*;
     #[test]
+    fn key_trouble_clears_without_losing_other_failures() {
+        assert_eq!(
+            serde_json::to_string(&troubles(true, true, true)).unwrap(),
+            r#"["gameFiles","keys","duck"]"#
+        );
+        assert_eq!(
+            troubles(true, false, true),
+            [Trouble::GameFiles, Trouble::Duck]
+        );
+    }
+    #[test]
     fn sound_switches() {
         let mut s = Settings::default();
         s.gun_sound.on = false;
         assert!(!needs_guard(&s));
+        s.hud.on = true;
+        s.hud.rules_on = true;
+        assert!(needs_guard(&s));
+        s.hud.on = false;
         s.gun_sound.on = true;
         assert!(needs_guard(&s));
         s.gun_sound.duck = false;

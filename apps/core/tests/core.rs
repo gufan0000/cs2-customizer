@@ -217,6 +217,10 @@ fn pipe_gsi_snapshots_and_crash_recovery() {
         f.call(json!({"cmd":"snapshots"})).as_array().unwrap().len(),
         1
     );
+    assert_eq!(
+        f.raw(b"{\"cmd\":\"preview\",\"what\":{\"type\":\"screen\"}}\n")["err"],
+        "画面这一块没能启动。把软件退出再打开；还不行就更新一下显卡驱动"
+    );
     f.call(json!({"cmd":"preview","what":{"type":"test"}}));
     f.call(json!({"cmd":"preview","what":{"type":"kill","streak":1,"headshot":false}}));
     let waves = f.call(json!({"cmd":"peaks","kind":"kill","style":"A"}));
@@ -459,4 +463,26 @@ fn guard_waits_for_the_right_process() {
     assert!(guard.try_wait().unwrap().is_none());
     f.kill();
     assert!(wait(|| guard.try_wait().unwrap()).success());
+}
+
+#[test]
+fn game_files_trouble_recovers_without_another_edit() {
+    let mut f = Fixture::new();
+    let mut h = f.start();
+    h["settings"]["general"]["onboarded"] = json!(true);
+    h["settings"]["hud"]["on"] = json!(true);
+    h["rev"] = f.set(&h);
+    f.call(json!({"cmd":"repairGame"}));
+    let main = f.dir.join("game-root/game/csgo/cfg/fanpai.cfg");
+    assert!(main.starts_with(&f.dir));
+    fs::remove_file(&main).unwrap();
+    fs::create_dir(&main).unwrap();
+    h["settings"]["hud"]["base"] = json!(6);
+    f.set(&h);
+    let troubles = || f.call(json!({"cmd":"hello"}))["status"]["troubles"].clone();
+    wait(|| (troubles() == json!(["gameFiles"])).then_some(()));
+    fs::remove_dir(&main).unwrap();
+    thread::sleep(Duration::from_secs(2));
+    wait(|| (main.is_file() && troubles() == json!([])).then_some(()));
+    f.quit();
 }

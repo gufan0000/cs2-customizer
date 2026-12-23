@@ -64,7 +64,9 @@ export const GUNS: [string, GunDef[]][] = [
   ['重武器', g('nova:新星,xm1014:XM1014,mag7:MAG-7,sawedoff:截短霰弹枪,m249:M249,negev:内格夫')],
   ['近战投掷', g('knife:匕首,hegrenade:手雷,molotov:燃烧瓶,incgrenade:燃烧弹')],
 ];
-export const gunName = (id: string) => GUNS.flatMap(([, l]) => l).find(x => x.id === id)?.name ?? id;
+/** 只有切到手上的声音用得着，不进击杀那边的表 */
+export const THROWN = g('flashbang:闪光弹,smokegrenade:烟雾弹,decoy:诱饵弹');
+export const gunName = (id: string) => [...GUNS.flatMap(([, l]) => l), ...THROWN].find(x => x.id === id)?.name ?? id;
 export const SHOUT = ['', '一杀', '双杀', '三杀', '四杀', '五杀'];
 /** 游戏自带的 11 种 HUD 颜色 */
 export const HUD_COLORS: [string, string][] = [['默认', '#4a90d9'], ['白', '#ffffff'], ['浅蓝', '#7ec8e3'], ['深蓝', '#2e5090'], ['紫', '#9b59b6'], ['红', '#e74c3c'], ['橙', '#e67e22'], ['黄', '#f1c40f'], ['绿', '#2ecc71'], ['青', '#1abc9c'], ['粉', '#e91e8f']];

@@ -8,6 +8,54 @@ use std::{
     time::SystemTime,
 };
 
+fn hud_record(data: &Path, pid: u32) -> PathBuf {
+    data.join(format!("hud-{pid}.json"))
+}
+pub fn arm_hud(data: &Path, game: &Path, base: u8) -> io::Result<()> {
+    let path = hud_record(data, std::process::id());
+    let tmp = path.with_extension("tmp");
+    let bytes = serde_json::to_vec(&(game, base))?;
+    let mut f = fs::File::create_new(&tmp)?;
+    let result = (|| {
+        io::Write::write_all(&mut f, &bytes)?;
+        drop(f);
+        fs::rename(&tmp, &path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
+}
+pub fn disarm_hud(data: &Path, pid: u32) {
+    let _ = fs::remove_file(hud_record(data, pid));
+}
+pub fn recover_hud(data: &Path, pid: u32, running: impl Fn() -> bool) {
+    let path = hud_record(data, pid);
+    let Ok(bytes) = fs::read(path) else { return };
+    if let Ok((game, base)) = serde_json::from_slice::<(PathBuf, u8)>(&bytes) {
+        if base <= 10
+            && game.is_absolute()
+            && game.join("game/csgo/cfg").join(MAIN).is_file()
+            && !running()
+        {
+            let out = cfg::Output {
+                files: vec![cfg::CfgFile {
+                    name: HUD,
+                    text: format!("cl_hud_color {base}\n"),
+                }],
+            };
+            // 文件可能正被占用，多试几次
+            for _ in 0..10 {
+                if running() || apply(&game, &out).is_ok() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+        }
+    }
+    disarm_hud(data, pid);
+}
+
 const HUD: &str = "fanpai_hud_runtime.cfg";
 const GSI: &str = "gamestate_integration_fanpai.cfg";
 const MAIN: &str = "fanpai.cfg";
@@ -30,6 +78,7 @@ pub struct Game {
     pub hud_at: Option<u64>,
     color: Option<String>,
     failed_until: u64,
+    repair_failed: bool,
     scanning: bool,
     pub status: Status,
 }
@@ -46,6 +95,7 @@ impl Game {
             hud_at: None,
             color: None,
             failed_until: 0,
+            repair_failed: false,
             scanning: false,
             status: Status::default(),
         };
@@ -101,6 +151,7 @@ impl Game {
         if dir != self.dir {
             self.repair_at = None;
             self.failed_until = 0;
+            self.repair_failed = false;
             self.hud_at = None;
             self.installed = dir
                 .as_ref()
@@ -133,7 +184,8 @@ impl Game {
         }
         self.status.gsi_port = s.general.gsi_port;
         if !self.allowed(s) {
-            self.repair_at = None
+            self.repair_at = None;
+            self.repair_failed = false
         } else if changed {
             self.repair_at = Some(now + 1000)
         }
@@ -141,7 +193,10 @@ impl Game {
     fn allowed(&self, s: &Settings) -> bool {
         s.general.onboarded && self.installed && self.dir.is_some()
     }
-    pub fn repair(&mut self, s: &Settings) -> Result<(), String> {
+    pub fn files_failed(&self) -> bool {
+        self.repair_failed || self.failed_until != 0
+    }
+    pub fn repair(&mut self, s: &Settings, now: u64) -> Result<(), String> {
         self.repair_at = None;
         self.locate(s);
         let game = self.dir.as_ref().ok_or(words::NO_GAME)?;
@@ -153,19 +208,29 @@ impl Game {
         }
         let result = apply(game, &out);
         if result.is_ok() {
-            self.installed = true
+            self.installed = true;
+            self.repair_failed = false;
+            self.failed_until = 0;
+            self.hud_at = None;
+        } else if self.allowed(s) {
+            self.repair_failed = true;
+            self.repair_at = Some(now + 5000);
         }
         self.refresh(s);
         result.map_err(|e| words::io(&e))
     }
-    pub fn port_changed(&mut self, s: &Settings) -> Result<(), String> {
+    pub fn port_changed(&mut self, s: &Settings, now: u64) -> Result<(), String> {
         let Some(game) = &self.dir else { return Ok(()) };
         if !self.allowed(s) {
             return Ok(());
         }
         let mut out = compile(s)?;
         out.files.retain(|f| f.name == GSI);
-        apply(game, &out).map_err(|e| e.to_string())?;
+        if let Err(e) = apply(game, &out) {
+            self.repair_failed = true;
+            self.repair_at = Some(now + 5000);
+            return Err(e.to_string());
+        }
         self.refresh(s);
         Ok(())
     }
@@ -196,6 +261,8 @@ impl Game {
         if apply(game, &out).is_err() {
             self.failed_until = now + 30000;
             self.hud_at = Some(self.failed_until);
+        } else {
+            self.failed_until = 0;
         }
     }
     pub fn diagnose(&mut self, s: &Settings, data: bool) -> Diagnosis {
@@ -227,6 +294,73 @@ fn needs_restart(game: &Path, start: SystemTime) -> bool {
 mod tests {
     use super::*;
     use std::time::Duration;
+    #[test]
+    fn guard_only_restores_abandoned_hud() {
+        let root = std::env::temp_dir().join(format!("guard-hud-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let dir = root.join("game/csgo/cfg");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(MAIN), "").unwrap();
+        let file = dir.join(HUD);
+        let pid = std::process::id();
+        for (normal, new_core) in [(true, false), (false, true), (false, false)] {
+            fs::write(&file, "dynamic").unwrap();
+            arm_hud(&root, &root, 1).unwrap();
+            arm_hud(&root, &root, 4).unwrap();
+            if normal {
+                disarm_hud(&root, pid)
+            }
+            recover_hud(&root, pid, || new_core);
+            assert_eq!(
+                fs::read_to_string(&file).unwrap(),
+                if normal || new_core {
+                    "dynamic"
+                } else {
+                    "cl_hud_color 4\n"
+                }
+            );
+            assert!(!hud_record(&root, pid).exists());
+        }
+        assert_eq!(root.parent(), Some(std::env::temp_dir().as_path()));
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn failed_files_retry_independently() {
+        let mut s = Settings::default();
+        s.general.onboarded = true;
+        let root = std::env::temp_dir().join(format!("retry-files-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let dir = root.join("game/csgo/cfg");
+        fs::create_dir_all(&dir).unwrap();
+        let mut g = Game::new(Some(root.clone()), &s);
+        g.repair(&s, 0).unwrap();
+        fs::remove_file(dir.join(MAIN)).unwrap();
+        fs::create_dir(dir.join(MAIN)).unwrap();
+        let mut next = s.clone();
+        next.hud.base = 5;
+        next.general.gsi_port = 3212;
+        g.changed(&s, &next, 0);
+        assert!(g.repair(&next, g.repair_at.unwrap()).is_err());
+        fs::remove_file(dir.join(HUD)).unwrap();
+        fs::create_dir(dir.join(HUD)).unwrap();
+        g.color("cl_hud_color 3\n".into(), 2000);
+        g.write_color(2000);
+        assert!(g.files_failed());
+        fs::remove_dir(dir.join(HUD)).unwrap();
+        g.write_color(g.hud_at.unwrap());
+        assert!(g.files_failed());
+        fs::remove_dir(dir.join(MAIN)).unwrap();
+        g.repair(&next, g.repair_at.unwrap()).unwrap();
+        assert!(!g.files_failed() && g.repair_at.is_none());
+        assert_eq!(
+            fs::read_to_string(dir.join(HUD)).unwrap(),
+            "cl_hud_color 3\n"
+        );
+        assert_eq!(root.parent(), Some(std::env::temp_dir().as_path()));
+        fs::remove_dir_all(root).unwrap();
+        assert!(g.repair(&s, 0).is_err());
+        assert!(!g.files_failed());
+    }
     #[test]
     fn admin_diagnosis_tracks_process() {
         let s = Settings::default();

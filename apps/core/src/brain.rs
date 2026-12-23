@@ -213,6 +213,28 @@ impl Brain {
             report("击杀图标", name);
         }
     }
+    pub fn held_paths(&self, weapon: &str) -> Vec<PathBuf> {
+        let t = Target {
+            weapon: Some(weapon),
+            ..Default::default()
+        };
+        let mut paths = vec![];
+        for k in [K::Gun, K::Reload, K::Switch] {
+            let (on, style, _) = t.selection(&self.s, k);
+            if let Some(w) = style.filter(|_| on).and_then(|s| t.want(k, s)) {
+                for i in 0..64 {
+                    let Some(p) = self.lib.resolve(&w, i) else {
+                        break;
+                    };
+                    if i > 0 && self.lib.resolve(&w, 0) == Some(p) {
+                        break;
+                    }
+                    paths.push(p.to_owned());
+                }
+            }
+        }
+        paths
+    }
     pub fn paths(&self) -> Vec<PathBuf> {
         let mut paths = HashSet::new();
         let mut add = |k, t: Target| {

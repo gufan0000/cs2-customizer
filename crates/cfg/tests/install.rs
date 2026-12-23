@@ -33,6 +33,35 @@ impl Drop for Game {
     }
 }
 #[test]
+fn legacy_order_once_with_backup() {
+    let g = Game::new();
+    let auto = g.1.join("autoexec.cfg");
+    let original =
+        "\u{feff}  EXEC \"FanPai\" // mine\r\n// comment\nexec CS2Customizer.CFG\r\necho end";
+    fs::write(&auto, original).unwrap();
+    apply(&plan(&g.0, &g.2).unwrap()).unwrap();
+    let moved = fs::read_to_string(&auto).unwrap();
+    assert_eq!(moved,"\u{feff}// comment\nexec CS2Customizer.CFG\r\n// [FANPAI-AUTOEXEC-ORDERED]\r\n  EXEC \"FanPai\" // mine\r\necho end");
+    assert_eq!(
+        fs::read_to_string(g.1.join("autoexec.cfg.fanpai_bak")).unwrap(),
+        original
+    );
+    for unchanged in [
+        format!("{moved}\nexec cs2customizer"),
+        "exec fanpai\n// exec cs2customizer\nalias a \"exec cs2customizer\"".into(),
+        "exec cs2customizer\nexec fanpai.cfg".into(),
+    ] {
+        fs::write(&auto, &unchanged).unwrap();
+        assert!(plan(&g.0, &g.2).unwrap().changes.is_empty());
+    }
+    fs::write(&auto, "echo ok;exec fanpai;exec cs2customizer").unwrap();
+    apply(&plan(&g.0, &g.2).unwrap()).unwrap();
+    assert_eq!(
+        fs::read_to_string(auto).unwrap(),
+        "echo ok;exec cs2customizer\n// [FANPAI-AUTOEXEC-ORDERED]\nexec fanpai"
+    );
+}
+#[test]
 fn r33_preview_backup() {
     for (bytes, extra) in [
         (

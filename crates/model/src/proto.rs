@@ -340,10 +340,21 @@ pub struct LegacyReport {
     pub notes: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../../apps/ui/src/gen/")]
+pub enum Trouble {
+    GameFiles,
+    Keys,
+    Duck,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 #[ts(export, export_to = "../../../apps/ui/src/gen/")]
 pub struct Status {
+    /// 现在有哪些事没办成；好了就拿掉
+    pub troubles: Vec<Trouble>,
     pub game: GameState,
     pub game_running: bool,
     /// 找到的 CS2 目录

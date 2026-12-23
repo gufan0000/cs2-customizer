@@ -4,12 +4,16 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
 pub(crate) trait Volume {
+    fn active(&self) -> bool;
     fn id(&self) -> &str;
     fn read(&self) -> Option<f32>;
     fn write(&self, v: f32) -> bool;
@@ -259,47 +263,129 @@ impl<V: Volume> Drop for Active<'_, V> {
     }
 }
 
+// COM 接口始终留在压声线程，恢复音量后也保留一份。
+struct Sessions<V> {
+    cached: Option<V>,
+    refresh: u64,
+}
+impl<V: Volume + Clone> Sessions<V> {
+    fn prepare(&mut self, now: u64, find: impl FnOnce() -> Option<V>) {
+        if now >= self.refresh {
+            self.cached = find();
+            self.refresh = now + if self.cached.is_some() { 30000 } else { 2000 };
+        }
+    }
+    fn get(&mut self, now: u64, find: impl FnOnce() -> Option<V>) -> Option<V> {
+        if !self.cached.as_ref().is_some_and(Volume::active) {
+            self.refresh = 0;
+            self.prepare(now, find);
+        }
+        self.cached.clone()
+    }
+}
+#[derive(Default)]
+struct Failures(u32);
+impl Failures {
+    fn record(&mut self, count: u32, ok: bool) -> bool {
+        self.0 = if ok { 0 } else { self.0.saturating_add(count) };
+        self.0 >= 3
+    }
+}
 #[derive(Default)]
 struct Inbox {
     quit: bool,
     release: bool,
+    reset: bool,
+    warm: Option<bool>,
+    count: u32,
     shot: Option<Duck>,
 }
 pub struct Ducker {
     inbox: Arc<Mutex<Inbox>>,
+    failed: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 impl Ducker {
     pub fn start(journal: PathBuf) -> Self {
+        Self::with_notify(journal, || {})
+    }
+    pub fn with_notify(journal: PathBuf, notify: impl Fn() + Send + 'static) -> Self {
         let inbox = Arc::new(Mutex::new(Inbox::default()));
         let rx = inbox.clone();
+        let failed = Arc::new(AtomicBool::new(false));
+        let status = failed.clone();
         let thread = thread::spawn(move || {
             let _ = with_com(|| {
                 let start = Instant::now();
-                let mut active = None;
+                let ms = || start.elapsed().as_millis() as u64;
+                let mut sessions = Sessions {
+                    cached: None,
+                    refresh: 0,
+                };
+                let mut active: Option<Active<'_, crate::session::GameSession>> = None;
+                let mut warm = false;
+                let mut failures = Failures::default();
+                let mut pending = 0u32;
+                let mut report = |count, ok| {
+                    let bad = failures.record(count, ok);
+                    if status.swap(bad, Ordering::Relaxed) != bad {
+                        notify()
+                    }
+                };
                 loop {
                     let msg = std::mem::take(&mut *rx.lock().unwrap());
                     if msg.quit {
                         break;
                     }
-                    if msg.release {
-                        active = None
+                    if let Some(on) = msg.warm {
+                        warm = on
                     }
-                    let ms = || start.elapsed().as_millis() as u64;
+                    if msg.release {
+                        active = None;
+                        pending = 0;
+                    }
+                    if msg.reset {
+                        report(0, true);
+                    }
                     if let Some(d) = msg.shot {
-                        if active.is_none() {
-                            active = find(None).and_then(|v| Active::begin(&journal, v, &d, ms()))
-                        } else if let Some(a) = &mut active {
+                        pending = pending.saturating_add(msg.count);
+                        if active.as_ref().is_some_and(|a| !a.v.active()) {
+                            active = None
+                        }
+                        if let Some(a) = &mut active {
                             a.retrigger(&d, ms())
+                        } else {
+                            active = sessions
+                                .get(ms(), || find(None))
+                                .and_then(|v| Active::begin(&journal, v, &d, ms()));
                         }
                     }
                     let now = ms();
-                    match active.as_mut().and_then(|a| a.tick(now)) {
-                        Some(wait) => thread::park_timeout(Duration::from_millis(
+                    let wait = active.as_mut().and_then(|a| a.tick(now));
+                    // 渐入的第一个采样仍是原音量，等真正写过再报成功。
+                    if pending != 0
+                        && (wait.is_none()
+                            || active.as_ref().is_some_and(|a| {
+                                a.noted.is_some() || same(a.env.target, a.original)
+                            }))
+                    {
+                        report(std::mem::take(&mut pending), wait.is_some());
+                        if wait.is_none() {
+                            sessions.cached = None
+                        }
+                    }
+                    if let Some(wait) = wait {
+                        thread::park_timeout(Duration::from_millis(
                             (now + wait).saturating_sub(ms()),
-                        )),
-                        None => {
-                            active = None;
+                        ));
+                    } else {
+                        active = None;
+                        if warm {
+                            sessions.prepare(ms(), || find(None));
+                            thread::park_timeout(Duration::from_millis(
+                                sessions.refresh.saturating_sub(ms()),
+                            ));
+                        } else {
                             thread::park()
                         }
                     }
@@ -309,6 +395,7 @@ impl Ducker {
         });
         Self {
             inbox,
+            failed,
             thread: Some(thread),
         }
     }
@@ -316,14 +403,30 @@ impl Ducker {
         update(&mut self.inbox.lock().unwrap());
         self.thread.as_ref().unwrap().thread().unpark()
     }
+    pub fn failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
+    }
+    pub fn prepare(&self, on: bool) {
+        self.post(|m| m.warm = Some(on))
+    }
     pub fn shot(&self, d: Duck) {
+        self.shots(d, 1)
+    }
+    pub fn shots(&self, d: Duck, count: u32) {
         if (0.0..=1.0).contains(&d.to) {
-            self.post(|m| m.shot = Some(d))
+            self.post(|m| {
+                m.shot = Some(d);
+                m.count = m.count.saturating_add(count)
+            })
         }
+    }
+    pub fn reset_failures(&self) {
+        self.post(|m| m.reset = true)
     }
     pub fn release_now(&self) {
         self.post(|m| {
             m.release = true;
+            m.count = 0;
             m.shot = None
         })
     }
@@ -342,8 +445,12 @@ mod tests {
     use crate::duck_for;
     use model::{DuckTune, GunSound};
     use std::cell::Cell;
+    #[derive(Clone)]
     struct Fake<'a>(&'a Cell<f32>, &'a Path);
     impl Volume for Fake<'_> {
+        fn active(&self) -> bool {
+            self.0.get().is_finite()
+        }
         fn id(&self) -> &str {
             "fake"
         }
@@ -365,6 +472,41 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ))
+    }
+    #[test]
+    fn prepared_session_survives_bursts_until_invalid() {
+        let p = path("warm");
+        let vol = Cell::new(0.8);
+        let mut sessions = Sessions {
+            cached: None,
+            refresh: 0,
+        };
+        sessions.prepare(0, || Some(Fake(&vol, &p)));
+        let d = duck_for("ak47", &GunSound::default(), false);
+        for now in [1, 3000] {
+            let v = sessions
+                .get(now, || panic!("unexpected enumeration"))
+                .unwrap();
+            let mut a = Active::begin(&p, v, &d, now).unwrap();
+            assert!(a.tick(now).is_some());
+            drop(a);
+            assert_eq!(vol.get(), 0.8);
+        }
+        vol.set(f32::NAN);
+        assert!(sessions.get(4000, || None).is_none());
+        sessions.prepare(6000, || Some(Fake(&vol, &p)));
+        assert!(sessions.cached.is_some());
+    }
+    #[test]
+    fn three_consecutive_failed_shots() {
+        let mut f = Failures::default();
+        assert!(!f.record(2, false));
+        assert!(!f.record(1, true));
+        assert!(!f.record(1, false));
+        assert!(!f.record(1, false));
+        assert!(f.record(1, false));
+        assert!(f.record(0, false));
+        assert!(!f.record(1, true));
     }
     #[test]
     fn profiles_and_user_override() {

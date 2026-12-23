@@ -9,11 +9,20 @@ use windows::{
     },
 };
 
+#[derive(Clone)]
 pub(crate) struct GameSession {
+    ctrl: IAudioSessionControl2,
     id: String,
     volume: ISimpleAudioVolume,
 }
 impl Volume for GameSession {
+    fn active(&self) -> bool {
+        unsafe {
+            self.ctrl
+                .GetState()
+                .is_ok_and(|s| s == AudioSessionStateActive)
+        }
+    }
     fn id(&self) -> &str {
         &self.id
     }
@@ -58,6 +67,7 @@ unsafe fn game_session(ctrl: IAudioSessionControl, recovery: Option<&str>) -> Re
     Ok(GameSession {
         id,
         volume: ctrl.cast()?,
+        ctrl,
     })
 }
 

@@ -1,11 +1,11 @@
 <script setup lang="ts">
 // 选枪。单选为主，要一次选多把再打开多选；按住 Ctrl 也行
 import { computed, ref } from 'vue';
-import { GUNS } from '../catalog';
+import { GUNS, type GunDef } from '../catalog';
 const sel = defineModel<string[]>({ required: true });
-const p = withDefaults(defineProps<{ title: string; skip?: string[]; all?: boolean; tag?: (id: string) => string; always?: boolean }>(), { skip: () => [], tag: () => '' });
+const p = withDefaults(defineProps<{ title: string; skip?: string[]; extra?: GunDef[]; all?: boolean; tag?: (id: string) => string; always?: boolean }>(), { skip: () => [], extra: () => [], tag: () => '' });
 const multi = ref(false);
-const kinds = computed(() => GUNS.map(([k, l]) => [k, l.filter(g => !p.skip.includes(g.id))] as const).filter(([, l]) => l.length));
+const kinds = computed(() => GUNS.map(([k, l], i) => [k, [...l.filter(g => !p.skip.includes(g.id)), ...(i === GUNS.length - 1 ? p.extra : [])]] as const).filter(([, l]) => l.length));
 function hit(id: string, e: MouseEvent) {
   sel.value = p.always || multi.value || e.ctrlKey ? (sel.value.includes(id) ? sel.value.filter(x => x !== id) : [...sel.value, id]) : [id];
 }

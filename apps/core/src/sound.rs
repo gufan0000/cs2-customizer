@@ -5,69 +5,144 @@ use std::{
     collections::HashMap,
     io,
     path::{Path, PathBuf},
-    sync::{mpsc, Arc, Mutex, RwLock},
+    sync::{mpsc, Arc, Mutex},
     thread,
+    time::{Duration, Instant},
 };
 
-type Bank = HashMap<PathBuf, Arc<Clip>>;
+const LIMIT: usize = 128 * 1024 * 1024;
+pub struct Request {
+    pub sound: Sound,
+    at: Instant,
+    group: Group,
+    generation: u64,
+}
+impl Request {
+    fn fresh(&self, now: Instant, generation: u64) -> bool {
+        self.generation == generation && now.duration_since(self.at) <= Duration::from_millis(150)
+    }
+}
+#[derive(Default)]
+struct Jobs {
+    demand: std::collections::VecDeque<Request>,
+    priority: std::vec::IntoIter<PathBuf>,
+    preload: std::vec::IntoIter<PathBuf>,
+}
+enum Job {
+    Play(Request),
+    Load(PathBuf, bool),
+}
+impl Jobs {
+    fn next(&mut self) -> Option<Job> {
+        self.demand
+            .pop_front()
+            .map(Job::Play)
+            .or_else(|| self.priority.next().map(|p| Job::Load(p, true)))
+            .or_else(|| self.preload.next().map(|p| Job::Load(p, false)))
+    }
+}
 pub struct Output {
     device: Option<Audio>,
     ducker: Option<Ducker>,
-    bank: Arc<RwLock<Bank>>,
-    pending: Arc<Mutex<Option<Vec<PathBuf>>>>,
+    pending: Arc<Mutex<Jobs>>,
     wake: mpsc::SyncSender<()>,
     clips: Arc<Clips>,
     preview_voice: bool,
+    generation: [u64; audio::INTERRUPTS.len()],
+    warm: bool,
+    tracking: bool,
+    held: Option<String>,
 }
 impl Output {
-    pub fn start(dir: &Path, silent: bool) -> Self {
+    pub fn start(dir: &Path, silent: bool, bus: crate::Bus) -> Self {
         let journal = dir.join("duck.json");
         if !silent {
             audio::recover_ducking(&journal)
         }
-        let bank = Arc::new(RwLock::new(Bank::new()));
-        let pending = Arc::new(Mutex::new(None::<Vec<PathBuf>>));
+        let pending = Arc::new(Mutex::new(Jobs::default()));
         let (wake, rx) = mpsc::sync_channel(1);
-        let clips = Arc::new(Clips::default());
-        let (cache, requests, loaded) = (clips.clone(), pending.clone(), bank.clone());
+        let clips = Arc::new(Clips::new(LIMIT));
+        let (cache, requests, tx) = (clips.clone(), pending.clone(), bus.clone());
         thread::spawn(move || {
             while rx.recv().is_ok() {
-                let Some(paths) = requests.lock().unwrap().take() else {
-                    continue;
-                };
-                let mut next = Bank::new();
-                let mut bytes = 0;
-                for path in paths {
-                    if requests.lock().unwrap().is_some() {
-                        break;
-                    }
-                    cache.preload(vec![path.clone()]);
-                    if let Ok(clip) = cache.get(&path) {
-                        bytes += clip.frames() * 8;
-                        if bytes > 128 * 1024 * 1024 {
-                            break;
+                loop {
+                    let job = requests.lock().unwrap().next();
+                    match job {
+                        None => break,
+                        Some(Job::Load(path, false)) => cache.fill(&path),
+                        Some(Job::Load(path, true)) => {
+                            let _ = cache.get(&path);
                         }
-                        next.insert(path, clip);
+                        Some(Job::Play(r)) => {
+                            if let Ok(clip) = cache.get(r.sound.path.as_ref().unwrap()) {
+                                // 消息排队时不把已淘汰的 PCM 留在预算外。
+                                let _ = tx.try_send(crate::Msg::Loaded(r, Arc::downgrade(&clip)));
+                            }
+                        }
                     }
-                }
-                if requests.lock().unwrap().is_none() {
-                    *loaded.write().unwrap() = next
                 }
             }
         });
         Self {
             device: (!silent).then(Audio::start),
-            ducker: (!silent).then(|| Ducker::start(journal)),
-            bank,
+            ducker: (!silent).then(|| {
+                Ducker::with_notify(journal, move || {
+                    let _ = bus.try_send(crate::Msg::AudioChanged);
+                })
+            }),
             pending,
             wake,
             clips,
             preview_voice: false,
+            generation: [0; audio::INTERRUPTS.len()],
+            warm: false,
+            tracking: false,
+            held: None,
         }
     }
-    pub fn preload(&self, paths: Vec<PathBuf>) {
-        *self.pending.lock().unwrap() = Some(paths);
+    pub fn preload(&self, brain: &crate::Brain) {
+        let paths = brain.paths();
+        let first = self
+            .held
+            .as_deref()
+            .map(|w| brain.held_paths(w))
+            .unwrap_or_default();
+        let mut jobs = self.pending.lock().unwrap();
+        jobs.priority = first.into_iter();
+        jobs.preload = paths.into_iter();
         let _ = self.wake.try_send(());
+    }
+    pub fn follow(&mut self, brain: &crate::Brain, st: &model::GameState, running: bool) {
+        let weapon = st.weapon.as_deref().filter(|w| {
+            st.alive
+                && st.connected
+                && !st.spectating
+                && model::Weapon::by_id(w).is_some_and(model::Weapon::is_gun)
+        });
+        if self.held.as_deref() != weapon {
+            self.held = weapon.map(str::to_owned);
+            let paths = weapon.map(|w| brain.held_paths(w)).unwrap_or_default();
+            self.pending.lock().unwrap().priority = paths.into_iter();
+            let _ = self.wake.try_send(());
+        }
+        let enabled = brain.s.gun_sound.on && brain.s.gun_sound.duck;
+        let tracking = running && enabled;
+        if self.tracking && !tracking {
+            if let Some(d) = &self.ducker {
+                d.reset_failures()
+            }
+        }
+        self.tracking = tracking;
+        let warm = weapon.is_some() && enabled;
+        if self.warm != warm {
+            self.warm = warm;
+            if let Some(d) = &self.ducker {
+                d.prepare(warm)
+            }
+        }
+    }
+    pub fn duck_failed(&self) -> bool {
+        self.tracking && self.ducker.as_ref().is_some_and(Ducker::failed)
     }
     pub fn name(&self) -> Option<String> {
         self.device.as_ref().and_then(|a| a.status().device)
@@ -77,7 +152,8 @@ impl Output {
             a.set_normalize(on)
         }
     }
-    pub fn stop(&self, g: Group) {
+    pub fn stop(&mut self, g: Group) {
+        self.generation[g as usize] += 1;
         if let Some(a) = &self.device {
             a.stop(g, 8)
         }
@@ -91,10 +167,14 @@ impl Output {
     }
     pub fn duck(&self, duck: audio::Duck) {
         if let Some(d) = &self.ducker {
-            d.shot(duck)
+            d.shots(duck, 0)
         }
     }
     pub fn clear(&mut self) {
+        for g in &mut self.generation {
+            *g += 1
+        }
+        self.pending.lock().unwrap().demand.clear();
         if let Some(a) = &self.device {
             a.stop_all()
         }
@@ -122,16 +202,18 @@ impl Output {
     }
     /// 回来的是放的哪一段，转给队友听时要用
     pub fn play(&mut self, s: Sound, preview: bool) -> Result<Arc<Clip>, &'static str> {
-        let clip = match s.path {
-            None => Some(tone()),
-            Some(ref p) if preview => self.clips.get(p).ok(),
-            Some(ref p) => self.bank.read().unwrap().get(p).cloned(),
+        let switch = !preview && s.kind == K::Switch;
+        let result = self.try_play(s, preview);
+        if switch && result.is_err() {
+            // 补载成功后还要播这次切枪，不能把这次的请求也取消。
+            if let Some(a) = &self.device {
+                a.stop(Group::Switch, 8);
+                a.stop(Group::Reload, 8)
+            }
         }
-        .ok_or(if preview {
-            "decode_failed"
-        } else {
-            "not_loaded"
-        })?;
+        result
+    }
+    fn try_play(&mut self, s: Sound, preview: bool) -> Result<Arc<Clip>, &'static str> {
         let group = match s.kind {
             K::Voice => {
                 self.preview_voice = preview;
@@ -146,6 +228,45 @@ impl Output {
             K::Cue | K::Grenade => Group::Cue,
             K::Flash => Group::Flash,
         };
+        self.generation[group as usize] += 1;
+        for g in audio::INTERRUPTS[group as usize] {
+            self.generation[*g as usize] += 1;
+        }
+        let clip = match &s.path {
+            None => tone(),
+            Some(p) if preview => self.clips.get(p).map_err(|_| "decode_failed")?,
+            Some(p) => match self.clips.cached(p) {
+                Some(c) => c,
+                None => {
+                    let mut jobs = self.pending.lock().unwrap();
+                    if jobs.demand.len() >= 32 {
+                        jobs.demand.pop_front();
+                    }
+                    jobs.demand.push_back(Request {
+                        sound: s,
+                        at: Instant::now(),
+                        group,
+                        generation: self.generation[group as usize],
+                    });
+                    let _ = self.wake.try_send(());
+                    return Err("pending");
+                }
+            },
+        };
+        self.submit(s, group, clip)
+    }
+    pub fn loaded(
+        &self,
+        r: Request,
+        clip: std::sync::Weak<Clip>,
+        now: Instant,
+    ) -> Option<Arc<Clip>> {
+        if !r.fresh(now, self.generation[r.group as usize]) {
+            return None;
+        }
+        self.submit(r.sound, r.group, clip.upgrade()?).ok()
+    }
+    fn submit(&self, s: Sound, group: Group, clip: Arc<Clip>) -> Result<Arc<Clip>, &'static str> {
         if let Some(a) = &self.device {
             // The friendly name can still be unavailable after endpoint recovery.
             if a.status().sample_rate == 0 {
@@ -159,8 +280,8 @@ impl Output {
                 repeat: s.repeat,
                 fade_in_ms: 0,
             });
-            if let Some(duck) = s.duck {
-                self.duck(duck)
+            if let (Some(d), Some(duck)) = (&self.ducker, s.duck) {
+                d.shots(duck, if self.tracking { s.repeat.count } else { 0 })
             }
         }
         Ok(clip)
@@ -200,4 +321,64 @@ fn tone() -> Arc<Clip> {
     let pi = std::f32::consts::PI;
     let wave = |i: usize| (pi * i as f32 * 1320. / 48000.).sin() * (pi * i as f32 / n as f32).sin();
     Clip::from_pcm(48000, (0..n).map(|i| [wave(i) * 0.5; 2]).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn wav() -> Vec<u8> {
+        let n = 4800u32;
+        let mut v = b"RIFF".to_vec();
+        v.extend((36 + n * 2).to_le_bytes());
+        v.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+        v.extend(48000u32.to_le_bytes());
+        v.extend(96000u32.to_le_bytes());
+        v.extend(b"\x02\0\x10\0data");
+        v.extend((n * 2).to_le_bytes());
+        for i in 0..n {
+            v.extend((i as i16).to_le_bytes())
+        }
+        v
+    }
+
+    #[test]
+    fn missing_loads_off_thread_and_expired_or_cancelled_stays_silent() {
+        let path = std::env::temp_dir().join(format!("load-{}.wav", std::process::id()));
+        let mut f = std::fs::File::create_new(&path).unwrap();
+        std::io::Write::write_all(&mut f, &wav()).unwrap();
+        drop(f);
+        let (tx, rx) = mpsc::sync_channel(4);
+        let mut out = Output::start(path.parent().unwrap(), true, tx);
+        let sound = || Sound {
+            kind: K::Switch,
+            style: String::new(),
+            path: Some(path.clone()),
+            gain: 1.,
+            repeat: Default::default(),
+            duck: None,
+        };
+        assert!(matches!(out.play(sound(), false), Err("pending")));
+        let crate::Msg::Loaded(r, clip) = rx.recv_timeout(Duration::from_secs(3)).unwrap() else {
+            panic!()
+        };
+        let now = r.at;
+        assert!(out
+            .loaded(r, clip.clone(), now + Duration::from_millis(150))
+            .is_some());
+        assert_eq!(path.parent(), Some(std::env::temp_dir().as_path()));
+        std::fs::remove_file(&path).unwrap();
+        assert!(out.play(sound(), false).is_ok());
+        let r = || Request {
+            sound: sound(),
+            at: now,
+            group: Group::Switch,
+            generation: out.generation[Group::Switch as usize],
+        };
+        assert!(out
+            .loaded(r(), clip.clone(), now + Duration::from_millis(151))
+            .is_none());
+        let cancelled = r();
+        out.stop(Group::Switch);
+        assert!(out.loaded(cancelled, clip, now).is_none());
+    }
 }

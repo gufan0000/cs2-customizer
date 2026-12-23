@@ -109,7 +109,7 @@ pub fn why(code: &str) -> &'static str {
         "missing_level" => "这一套里没有对应的声音文件",
         "spectating" => "正在看别人打",
         "decode_failed" => "声音文件打不开，可能坏了",
-        "not_loaded" => "声音还没准备好，下一次就有了",
+        "pending" => "声音还没准备好，下一次就有了",
         "no_device" => "没找到耳机或音箱",
         _ => "没放出来",
     }
@@ -236,6 +236,7 @@ pub fn io(e: &io::Error) -> String {
         _ => format!("文件读写出错了（{e}）"),
     }
 }
+pub const NO_SCREEN: &str = "画面这一块没能启动。把软件退出再打开；还不行就更新一下显卡驱动";
 pub const NO_GAME: &str = "还没找到 CS2 装在哪。去「设置」里选一下游戏的文件夹";
 
 pub fn checks(st: &Status, data: bool, volume: f32) -> Vec<Check> {

@@ -24,7 +24,7 @@ impl Cache {
         e.used = self.clock;
         Some(e.clip.clone())
     }
-    fn insert(&mut self, path: &Path, clip: Arc<Clip>, limit: usize) -> Arc<Clip> {
+    fn insert(&mut self, path: &Path, clip: Arc<Clip>, limit: usize, evict: bool) -> Arc<Clip> {
         if let Some(hit) = self.hit(path) {
             return hit;
         }
@@ -33,7 +33,7 @@ impl Cache {
             + std::mem::size_of::<Clip>()
             + path.as_os_str().len()
             + 64;
-        if bytes > limit {
+        if bytes > limit || (!evict && self.bytes > limit - bytes) {
             return clip;
         }
         while self.bytes > limit - bytes {
@@ -82,7 +82,20 @@ impl Clips {
             let _ = self.get(&path);
         }
     }
+    /// 事件线程只查现成的，缓存正忙也交给后台处理。
+    pub fn cached(&self, path: &Path) -> Option<Arc<Clip>> {
+        self.cache.try_lock().ok()?.hit(path)
+    }
+    pub fn fill(&self, path: &Path) {
+        if self.cache.lock().unwrap().entries.contains_key(path) {
+            return;
+        }
+        let _ = self.load(path, false);
+    }
     pub fn get(&self, path: &Path) -> io::Result<Arc<Clip>> {
+        self.load(path, true)
+    }
+    fn load(&self, path: &Path, evict: bool) -> io::Result<Arc<Clip>> {
         if let Some(v) = self.cache.lock().unwrap().hit(path) {
             return Ok(v);
         }
@@ -93,7 +106,11 @@ impl Clips {
             rate,
             gain,
         });
-        Ok(self.cache.lock().unwrap().insert(path, clip, self.limit))
+        Ok(self
+            .cache
+            .lock()
+            .unwrap()
+            .insert(path, clip, self.limit, evict))
     }
 }
 
@@ -123,16 +140,27 @@ fn normalize(frames: &[[f32; 2]], rate: u32) -> f32 {
 mod tests {
     use super::*;
     #[test]
+    fn preload_skips_then_demand_evicts_least_recent() {
+        let mut c = Cache::default();
+        let [a, b, d, e] = ["a", "b", "d", "e"].map(Path::new);
+        for (p, n) in [(a, 100), (b, 180), (d, 100)] {
+            c.insert(p, Clip::silence(48000, n), 2048, false);
+        }
+        assert!(c.hit(b).is_none() && c.hit(d).is_some() && c.hit(a).is_some());
+        c.insert(e, Clip::silence(48000, 100), 2048, true);
+        assert!(c.hit(d).is_none() && c.hit(a).is_some() && c.hit(e).is_some() && c.bytes <= 2048);
+    }
+    #[test]
     fn lru_and_oversize() {
         let mut c = Cache::default();
         let clip = Clip::silence(48000, 100);
         let [a, b, d] = ["a", "b", "d"].map(Path::new);
-        c.insert(a, clip.clone(), 2048);
-        c.insert(b, clip.clone(), 2048);
+        c.insert(a, clip.clone(), 2048, true);
+        c.insert(b, clip.clone(), 2048, true);
         assert!(c.hit(a).is_some());
-        c.insert(d, clip, 2048);
+        c.insert(d, clip, 2048, true);
         assert!(c.bytes <= 2048 && c.hit(b).is_none() && c.hit(a).is_some() && c.hit(d).is_some());
-        c.insert(b, Clip::silence(48000, 1000), 2048);
+        c.insert(b, Clip::silence(48000, 1000), 2048, true);
         assert!(c.hit(b).is_none() && c.bytes <= 2048)
     }
     #[test]

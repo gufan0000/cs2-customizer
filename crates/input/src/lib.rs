@@ -228,6 +228,9 @@ impl Listener {
         })
     }
 
+    pub fn running(&self) -> bool {
+        self.worker.as_ref().is_some_and(|w| !w.is_finished())
+    }
     pub fn watch(&self, keys: &[String]) -> Vec<String> {
         let mut bad = Vec::new();
         let mut s = self.state.lock().unwrap();

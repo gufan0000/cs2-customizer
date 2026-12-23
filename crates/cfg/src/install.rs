@@ -131,14 +131,102 @@ fn commands(s: &str) -> Vec<(String, String)> {
     out
 }
 fn ours(arg: &str) -> bool {
-    arg.eq_ignore_ascii_case("fanpai") || arg.eq_ignore_ascii_case(MAIN)
+    arg.eq_ignore_ascii_case(MAIN.trim_end_matches(".cfg")) || arg.eq_ignore_ascii_case(MAIN)
+}
+const ORDERED: &str = "FANPAI-AUTOEXEC-ORDERED";
+fn legacy(arg: &str) -> bool {
+    arg.eq_ignore_ascii_case("cs2customizer") || arg.eq_ignore_ascii_case("cs2customizer.cfg")
+}
+// 只移动独立的 exec；同一行里还有别的命令时，只取走我们那个片段。
+fn reorder(old: &str) -> Option<String> {
+    if legacy(MAIN) || old.contains(ORDERED) {
+        return None;
+    }
+    let body = old.trim_start_matches('\u{feff}');
+    let mut offset = old.len() - body.len();
+    let mut mine = None;
+    let mut after = None;
+    while offset < old.len() {
+        let tail = &old[offset..];
+        let n = tail.find(['\r', '\n']).unwrap_or(tail.len());
+        let line = &tail[..n];
+        let end = offset
+            + n
+            + if tail[n..].starts_with("\r\n") {
+                2
+            } else {
+                usize::from(n < tail.len())
+            };
+        let mut quoted = false;
+        let mut start = 0;
+        for (i, c) in line.char_indices().chain([(n, '\n')]) {
+            if c == '"' {
+                quoted = !quoted
+            }
+            let comment = c == '/' && line[i..].starts_with("//");
+            if i < n && (quoted || c != ';' && !comment) {
+                continue;
+            }
+            let cmd = &line[start..i];
+            for (op, arg) in commands(cmd) {
+                if op != "exec" {
+                    continue;
+                }
+                if ours(&arg) {
+                    after = None;
+                    mine = if start == 0 && c != ';' {
+                        Some((offset..end, line, &tail[n..end - offset]))
+                    } else {
+                        let range = if c == ';' {
+                            offset + start..offset + i + 1
+                        } else {
+                            offset + start - 1..offset + i
+                        };
+                        Some((range, cmd, ""))
+                    };
+                } else if legacy(&arg) {
+                    after = Some(end)
+                }
+            }
+            if comment {
+                break;
+            }
+            start = i + 1;
+        }
+        offset = end;
+    }
+    let (range, text, ending) = mine?;
+    let at = after?;
+    let mut out = old[..at].to_owned();
+    out.replace_range(range, "");
+    let nl = if !ending.is_empty() {
+        ending
+    } else if old.contains("\r\n") {
+        "\r\n"
+    } else if old.contains('\r') {
+        "\r"
+    } else {
+        "\n"
+    };
+    let terminated = out.ends_with(['\r', '\n']);
+    if !terminated {
+        out.push_str(nl)
+    }
+    out.push_str("// [FANPAI-AUTOEXEC-ORDERED]");
+    out.push_str(nl);
+    out.push_str(text);
+    if terminated {
+        out.push_str(nl)
+    }
+    out.push_str(&old[at..]);
+    Some(out)
 }
 fn autoexec(old: &str, line: &str) -> String {
     if commands(old)
         .iter()
         .any(|(op, arg)| op == "exec" && ours(arg))
     {
-        return old.into();
+        return reorder(old).unwrap_or_else(|| old.into());
     }
     let nl = if old.contains("\r\n") {
         "\r\n"
