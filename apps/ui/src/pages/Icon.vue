@@ -27,7 +27,7 @@ const hide = () => { const n = s.killIcon.style!; edit(() => { s.killIcon.hidden
     <Keys5 force="icon" />
     <button class="btn" @click="go('lib')">导入更多图标</button>
     <More><Slide v-model="x" name="左右位置" :min="-800" :max="800" :step="5" @done="show" /><Slide v-model="op" name="不透明度" :min="10" :max="100" :times="100" unit="%" @done="show" /><Row name="爆头用专属图标"><Sw v-model="s.killIcon.headshot" label="爆头用专属图标" /></Row><Row name="淡入淡出"><Sw v-model="s.killIcon.fade" label="淡入淡出" /></Row>
-      <Slide v-if="s.killIcon.style" v-model="fps" name="播放速度" :min="0" :max="120" :step="5" :unit="fps ? ' 帧' : '＝原速'" @done="show" />
+      <Slide v-if="s.killIcon.style" v-model="fps" name="播放速度" :min="0" :max="120" :step="5" unit=" 帧" zero="原速" @done="show" />
       <button v-if="s.killIcon.style" class="lnk end" @click="hide">把这套藏起来</button><button v-if="s.killIcon.hidden.length" class="lnk end" @click="s.killIcon.hidden = []">显示藏起来的 {{ s.killIcon.hidden.length }} 套</button></More>
   </Pane>
 </template>

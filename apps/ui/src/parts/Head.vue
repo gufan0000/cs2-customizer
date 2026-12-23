@@ -15,4 +15,4 @@ const BAD: Record<Trouble, [FnId[], string]> = {
 };
 const bad = computed(() => (isOn(p.fn) ? (status.troubles ?? []).filter(t => BAD[t][0].includes(p.fn)).map(t => BAD[t][1]) : []));
 </script>
-<template><div class="hd"><div><h1>{{ f.name }}</h1><p>{{ f.say }}</p></div><Sw :model-value="isOn(fn)" :label="f.name" @update:model-value="setOn(fn, $event)" /></div><p v-for="t in bad" :key="t" class="note no" role="alert">{{ t }}</p></template>
+<template><div class="hd"><h1>{{ f.name }}</h1><Sw :model-value="isOn(fn)" :label="f.name" @update:model-value="setOn(fn, $event)" /><p>{{ f.say }}</p></div><p v-for="t in bad" :key="t" class="note no" role="alert">{{ t }}</p></template>

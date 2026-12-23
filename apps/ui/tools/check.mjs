@@ -270,6 +270,38 @@ const GROUPS = {
     }
     ok('每个控件都有名字', !noname.length, noname.slice(0, 6));
 
+    // 展开所有折叠以后：图标不被压扁，开关紧跟标题，大字号时设置栏不伸出窗口
+    await fn('击杀图标');
+    for (const f of await p.$$('#main .fold[aria-expanded=false]')) await f.click();
+    ok('图标缩略图完整', await ev(() => { const g = document.querySelector('.icons'); return g.clientHeight >= Math.min(g.scrollHeight, 320); }));
+    const gap = [];
+    for (const n of ['击杀音效', '击杀语音', '切枪换弹声', '阵亡后放歌']) {
+      await fn(n);
+      gap.push(await ev(() => Math.round(document.querySelector('.hd .sw').getBoundingClientRect().x - document.querySelector('.hd h1').getBoundingClientRect().right)));
+    }
+    ok('每页开关离标题一样远', new Set(gap).size === 1, gap);
+    await ev(() => { __ui.s.general.bigText = true; });
+    await fn('血量变色');
+    await wait(80);
+    ok('大字号时设置栏不出窗口', await ev(() => document.querySelector('.look .pane').getBoundingClientRect().bottom <= innerHeight));
+    await ev(() => { __ui.s.general.bigText = false; });
+
+    // 装了很多套：能按名字找，选中的看得见；素材没了要直说
+    await ev(() => {
+      __ui.keep = [...__ui.lib.sounds];
+      __ui.lib.sounds.push(...Array.from({ length: 60 }, (_, i) => ({ ...__ui.lib.sounds[0], name: `第${i}套` })));
+      __ui.s.killSound.style = '第50套';
+    });
+    await fn('击杀语音');
+    await fn('击杀音效');
+    await wait(80);
+    ok('选中的那套滚到看得见的地方', await ev(() => { const b = document.querySelector('.packs').getBoundingClientRect(), e = document.querySelector('.packs [aria-pressed=true]').getBoundingClientRect(); return e.top >= b.top && e.bottom <= b.bottom; }));
+    await p.fill('[aria-label="按名字找素材"]', '第3');
+    ok('按名字找', (await p.$$('.packs button')).length === 12);
+    await ev(() => { __ui.lib.sounds.splice(0, 999, ...__ui.keep); });
+    await wait(80);
+    ok('素材没了会直说', (await txt('.wrap')).includes('「第50套」的素材不见了'));
+
   },
 
   async contrast() {

@@ -58,7 +58,7 @@ const setMap = (m: string, id: string) => { if (id) s.mapKits.maps[m] = id; else
 </script>
 <template>
   <div class="wrap narrow">
-    <div class="hd"><div><h1>设置</h1><p>软件本身的选项，和游戏里的效果无关</p></div></div>
+    <div class="hd"><h1>设置</h1><p>软件本身的选项，和游戏里的效果无关</p></div>
     <div class="tabs" role="tablist"><button v-for="[k, n] in TABS" :key="k" role="tab" :aria-selected="ui.setTab === k" @click="ui.setTab = k">{{ n }}</button></div>
     <section v-if="ui.setTab === 'general' && (up?.version || up?.must)" class="pane">
       <h2>{{ up.version ? `新版 ${up.version}` : '这一版不能再用了' }}</h2><p v-if="up.must">现在这一版不再支持，更新以后才能保证正常。</p>
